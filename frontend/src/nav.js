@@ -40,6 +40,7 @@ export const NAV = [
     { key: 'admin-pages', label: 'Page Designer', path: '/admin/pages', icon: LayoutOutlined },
     { key: 'admin-dropdowns', label: 'Dropdown Master', path: '/admin/dropdowns', icon: UnorderedListOutlined },
     { key: 'admin-tag-ranges', label: 'Department Tag Ranges', path: '/admin/tag-ranges', icon: NumberOutlined },
+    { key: 'admin-server-models', label: 'Server Models', path: '/admin/server-models', icon: ClusterOutlined },
     { key: 'admin-compliance', label: 'Compliance Config', path: '/admin/compliance', icon: SettingOutlined },
     { key: 'admin-migration-config', label: 'Migration Config', path: '/admin/migration-config', icon: SwapOutlined },
     { key: 'admin-teams', label: 'Teams Notifications', path: '/admin/teams', icon: BellOutlined },

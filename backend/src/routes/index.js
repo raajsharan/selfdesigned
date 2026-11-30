@@ -9,6 +9,7 @@ const h = require('../utils/asyncHandler');
 const pageRoutes = require('./pageRoutes');
 const buildDiscoveryRouter = require('./discoveryRoutes');
 const lookups = require('../controllers/lookupControllers');
+const serverModels = require('../controllers/serverModelController');
 const life = require('../controllers/lifecycleControllers');
 const rep = require('../controllers/reportControllers');
 const ec = require('../controllers/endpointCentralController');
@@ -75,6 +76,12 @@ api.post('/dropdowns', auth, requirePageAccess('admin-dropdowns'), body('categor
 api.put('/dropdowns/:id', auth, requirePageAccess('admin-dropdowns'), intId, validate, h(lookups.dropdownCrud.update));
 api.delete('/dropdowns/category/:name', auth, requirePageAccess('admin-dropdowns'), param('name').matches(/^[a-z_]{2,64}$/), validate, h(lookups.dropdownCategoryRemove));
 api.delete('/dropdowns/:id', auth, requirePageAccess('admin-dropdowns'), intId, validate, h(lookups.dropdownCrud.remove));
+
+const smRules = [body('manufacturer').isString().trim().notEmpty().isLength({ max: 128 }), body('model_name').isString().trim().notEmpty().isLength({ max: 255 }), body('description').optional({ nullable: true }).isString().isLength({ max: 2000 })];
+api.get('/server-models', auth, requirePageAccess('admin-server-models'), h(serverModels.list));
+api.post('/server-models', auth, requirePageAccess('admin-server-models'), ...smRules, validate, h(serverModels.create));
+api.put('/server-models/:id', auth, requirePageAccess('admin-server-models'), intId, ...smRules, validate, h(serverModels.update));
+api.delete('/server-models/:id', auth, requirePageAccess('admin-server-models'), intId, validate, h(serverModels.remove));
 
 api.put('/branding', auth, requirePageAccess('admin-branding'), body('app_name').optional().isString().isLength({ max: 64 }), validate, h(lookups.putBranding));
 api.get('/teams-notification', auth, requirePageAccess('admin-teams'), h(lookups.getTeams));

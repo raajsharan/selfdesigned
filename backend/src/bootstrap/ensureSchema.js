@@ -46,6 +46,12 @@ async function ensureSchema() {
     for (const [i, [key, def]] of starter.entries()) await db.query('INSERT INTO field_library (key, def, sort_order) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [key, JSON.stringify(def), i]);
     await setSetting('seeded_field_library', { done: true });
   }
+  // "Server Model": a choice list whose models are managed in Administration > Server Models. Added once to every install, so a deleted one stays deleted.
+  if (!(await getSetting('seeded_field_server_model', {})).done) {
+    await db.query('INSERT INTO field_library (key, def, sort_order) VALUES ($1,$2,(SELECT COALESCE(MAX(sort_order),0)+1 FROM field_library)) ON CONFLICT DO NOTHING',
+      ['server_model', JSON.stringify({ label: 'Server Model', type: 'select', optionsCategory: 'server_model', hint: 'Pick the physical server model. New models are added in Administration > Server Models.' })]);
+    await setSetting('seeded_field_server_model', { done: true });
+  }
   // Starter lists are seeded once, on a brand-new database. Seeding on every start brought back whatever an admin had deleted
   // in Dropdown Master. An existing install (it already has users or pages) is marked as seeded without adding anything.
   if (!(await getSetting('seeded_dropdowns', {})).done) {

@@ -324,3 +324,14 @@ CREATE TABLE IF NOT EXISTS mac_mapping_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_mac_mapping_mac ON mac_mapping_entries (mac_key);
 CREATE INDEX IF NOT EXISTS idx_mac_mapping_file ON mac_mapping_entries (file_id);
+
+-- Physical server models (Administration > Server Models). The "Server Model" Field Library field offers these as its choices.
+CREATE TABLE IF NOT EXISTS server_models (
+  id           SERIAL PRIMARY KEY,
+  manufacturer VARCHAR(128) NOT NULL,
+  model_name   VARCHAR(255) NOT NULL,
+  description  TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_server_models_name ON server_models (lower(manufacturer), lower(model_name));

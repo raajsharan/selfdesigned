@@ -41,6 +41,8 @@ exports.dropdownsMap = async (req, res) => {
     if (r.parent_value) (parents[r.category] ||= {})[r.value] = r.parent_value;
   });
   out.$parents = parents;
+  const models = require('./serverModelController');
+  out[models.CATEGORY] = await models.labels();   // this list is kept in Administration > Server Models
   res.json(out);
 };
 
