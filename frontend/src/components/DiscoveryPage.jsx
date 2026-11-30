@@ -158,11 +158,12 @@ export default function DiscoveryPage({ type, title, sub }) {
   useEffect(() => { loadTab(tab); }, [tab, loadTab]);
 
   const discover = async (id) => {
-    setRunning(true);
+    setRunning(id || 'all');   // the server being discovered, or 'all' for the Run discovery button
+    const one = id ? (servers.find((s) => s.id === id) || {}).name || 'the selected server' : null;
     try {
       const r = (await api.post(id ? `/${type}/discover/${id}` : `/${type}/discover`)).data.results;
       const bad = r.filter((x) => !x.ok);
-      bad.length ? message.error(bad.map((b) => `${b.server || 'Server'}: ${b.error}`).join(' | ')) : message.success(`Discovery finished: ${r.reduce((a, x) => a + (x.vms || 0), 0)} VMs from ${r.length} server(s)`);
+      bad.length ? message.error(bad.map((b) => `${b.server || one || 'Server'}: ${b.error}`).join(' | ')) : message.success(one ? `Discovery finished for "${one}": ${r.reduce((a, x) => a + (x.vms || 0), 0)} VMs` : `Discovery finished: ${r.reduce((a, x) => a + (x.vms || 0), 0)} VMs from ${r.length} server(s)`);
       t.reload(); loadTab(tab); api.get(`/${type}/servers`).then((x) => setServers(x.data));
     } catch (e) { message.error(errMsg(e)); } finally { setRunning(false); }
   };
@@ -216,12 +217,12 @@ export default function DiscoveryPage({ type, title, sub }) {
         columns={[{ title: 'Name', dataIndex: 'name' }, { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
           { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') }, { title: 'Last error', dataIndex: 'last_error', ellipsis: true, render: (v) => v ? <span style={{ color: '#cf1322' }}>{v}</span> : '-' }]}
         extraActions={(r) => <><Button size="small" onClick={async () => { try { await api.post(`/${type}/servers/${r.id}/test`); message.success('Connection OK'); } catch (e) { message.error(errMsg(e)); } }}>Test</Button>
-          <Button size="small" type="primary" loading={running} onClick={() => discover(r.id)}>Discover</Button></>} /></>) },
+          <Button size="small" type="primary" loading={running === r.id} disabled={!!running && running !== r.id} onClick={() => discover(r.id)}>Discover</Button></>} /></>) },
   ];
 
   return (
     <div className="page">
-      <PageHeader title={title} sub={sub} extra={canWrite && <Button type="primary" icon={<CloudSyncOutlined />} loading={running} onClick={() => discover()}>Run discovery</Button>} />
+      <PageHeader title={title} sub={sub} extra={canWrite && <Button type="primary" icon={<CloudSyncOutlined />} loading={running === 'all'} disabled={!!running && running !== 'all'} onClick={() => discover()}>Run discovery</Button>} />
       <Tabs activeKey={tab} onChange={setTab} items={tabs} destroyInactiveTabPane />
     </div>
   );
