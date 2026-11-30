@@ -75,7 +75,7 @@ async function fetchRest(server) {
       const place = vmPlace.get(v.vm) || {};
       const guestOs = (g.full_name && (g.full_name.default_message || g.full_name)) || d.guest_OS || null;
       return {
-        moid: v.vm, name: v.name, power_state: v.power_state || d.power_state || null, ip_address: g.ip_address || null,
+        moid: v.vm, name: v.name, power_state: v.power_state || d.power_state || null, ip_address: g.ip_address || null, guest_hostname: (g.host_name && String(g.host_name).slice(0, 255)) || null,
         mac_addresses: normalizeNics(d.nics), guest_os: typeof guestOs === 'string' ? guestOs : null,
         cpu_count: v.cpu_count || (d.cpu && d.cpu.count) || null, memory_mb: v.memory_size_MiB || (d.memory && d.memory.size_MiB) || null,
         host_name: d.placement && d.placement.host ? hostName.get(d.placement.host) || null : null,
@@ -101,13 +101,13 @@ async function discover(serverId) {
     await db.withTx(async (c) => {
       for (const v of vms) {
         await c.query(
-          `INSERT INTO vmware_vms (server_id, moid, name, power_state, ip_address, mac_addresses, guest_os, cpu_count, memory_mb, host_name, cluster, datacenter, folder, tools_status, snapshot_count, last_seen)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now())
+          `INSERT INTO vmware_vms (server_id, moid, name, power_state, ip_address, mac_addresses, guest_os, cpu_count, memory_mb, host_name, cluster, datacenter, folder, tools_status, snapshot_count, guest_hostname, last_seen)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())
            ON CONFLICT (server_id, moid) DO UPDATE SET name = EXCLUDED.name, power_state = EXCLUDED.power_state, ip_address = COALESCE(EXCLUDED.ip_address, vmware_vms.ip_address),
              ip_source = CASE WHEN EXCLUDED.ip_address IS NOT NULL THEN NULL ELSE vmware_vms.ip_source END,
              mac_addresses = EXCLUDED.mac_addresses, guest_os = COALESCE(EXCLUDED.guest_os, vmware_vms.guest_os), cpu_count = EXCLUDED.cpu_count, memory_mb = EXCLUDED.memory_mb,
-             host_name = EXCLUDED.host_name, cluster = EXCLUDED.cluster, datacenter = EXCLUDED.datacenter, folder = EXCLUDED.folder, last_seen = now()`,
-          [serverId, v.moid, v.name, v.power_state, v.ip_address, v.mac_addresses, v.guest_os, v.cpu_count, v.memory_mb, v.host_name, v.cluster, v.datacenter, v.folder, v.tools_status, v.snapshot_count]);
+             host_name = EXCLUDED.host_name, cluster = EXCLUDED.cluster, datacenter = EXCLUDED.datacenter, folder = EXCLUDED.folder, guest_hostname = COALESCE(EXCLUDED.guest_hostname, vmware_vms.guest_hostname), last_seen = now()`,
+          [serverId, v.moid, v.name, v.power_state, v.ip_address, v.mac_addresses, v.guest_os, v.cpu_count, v.memory_mb, v.host_name, v.cluster, v.datacenter, v.folder, v.tools_status, v.snapshot_count, v.guest_hostname || null]);
       }
       for (const h of hosts) {
         await c.query(

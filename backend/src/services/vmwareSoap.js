@@ -112,7 +112,7 @@ async function fetchInventory(server, password) {
     const hostName = new Map(hostObjs.map((h) => [h.moid, h.props.name ? h.props.name.text : null]));
     const dcs = await retrieve(ctx, 'Datacenter', ['name']);
     const datacenter = dcs.length === 1 && dcs[0].props.name ? dcs[0].props.name.text : null;   // one datacenter (always the case on a standalone host)
-    const vmObjs = await retrieve(ctx, 'VirtualMachine', ['name', 'runtime.powerState', 'runtime.host', 'guest.ipAddress', 'guest.guestFullName', 'guest.toolsStatus', 'config.guestFullName',
+    const vmObjs = await retrieve(ctx, 'VirtualMachine', ['name', 'runtime.powerState', 'runtime.host', 'guest.ipAddress', 'guest.hostName', 'guest.guestFullName', 'guest.toolsStatus', 'config.guestFullName',
       'config.hardware.numCPU', 'config.hardware.memoryMB', 'config.hardware.device', 'snapshot.rootSnapshotList', 'config.template']);
     const vms = vmObjs.filter((v) => !(v.props['config.template'] && v.props['config.template'].text === 'true')).map((v) => {
       const p = v.props; const dev = p['config.hardware.device'] ? p['config.hardware.device'].xml : '';
@@ -124,6 +124,7 @@ async function fetchInventory(server, password) {
       return {
         moid: v.moid, name: p.name ? p.name.text : v.moid, power_state: p['runtime.powerState'] ? POWER[p['runtime.powerState'].text] || p['runtime.powerState'].text : null,
         ip_address: ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : null, mac_addresses: macs, guest_os: os,
+        guest_hostname: p['guest.hostName'] && p['guest.hostName'].text ? p['guest.hostName'].text.slice(0, 255) : null,
         cpu_count: numOrNull(p['config.hardware.numCPU']), memory_mb: numOrNull(p['config.hardware.memoryMB']),
         host_name: hostRef ? hostName.get(hostRef) || null : null, cluster: null, datacenter, folder: null,
         tools_status: p['guest.toolsStatus'] ? p['guest.toolsStatus'].text : null, snapshot_count: snaps,

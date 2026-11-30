@@ -44,6 +44,10 @@ module.exports = (typeKey) => {
   r.get('/filled', query('page').optional().isInt({ min: 1 }), query('pageSize').optional().isInt({ min: 1, max: 500 }), query('ip').optional().isIn(['missing', 'mapped', 'discovered']), validate, h(c.filled));
   r.get('/filled/csv', query('ip').optional().isIn(['missing', 'mapped', 'discovered']), validate, h(c.filledCsv));
   r.post('/filled/apply', body('server_id').optional().isInt({ min: 1 }), validate, h(c.filledApply));
+  const macQ = [query('page').optional().isInt({ min: 1 }), query('pageSize').optional().isInt({ min: 1, max: 500 }), query('match').optional().isIn(['matched', 'unmatched']), query('power').optional().isIn(['on', 'off']),
+    query('server_id').optional().isInt({ min: 1 }), query('q').optional().isString().isLength({ max: 200 }), query('host').optional().isString().isLength({ max: 255 })];
+  r.get('/mac-table', ...macQ, validate, h(c.macTable));
+  r.get('/mac-table/csv', ...macQ, validate, h(c.macTableCsv));
   r.get('/mac-lookup', query('mac').isString().isLength({ min: 6, max: 40 }), validate, h(c.macLookup));
   return r;
 };

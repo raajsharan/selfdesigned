@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Tree } from 'antd';
-import { CloudSyncOutlined, DownloadOutlined, PlusOutlined, SyncOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, CloseCircleOutlined, CloudSyncOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api, { download, errMsg } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -91,12 +91,64 @@ function FilledTab({ type, servers }) {
   </>);
 }
 
+const lines = (list) => (list && list.length ? list.map((x) => <div key={x}>{x}</div>) : <span style={{ color: 'var(--faint)' }}>—</span>);
+
+/**
+ * "MAC lookup" tab: every discovered VM next to what the uploaded MAC mapping files (Administration > MAC Mapping) say about its MAC addresses:
+ * the mapped IP, LAN / VLAN and when the data was retrieved, and whether the VM matched at all.
+ */
+function MacLookupTab({ type, servers }) {
+  const { message } = App.useApp();
+  const empty = { q: '', match: undefined, power: undefined, host: '', server_id: undefined };
+  const [draft, setDraft] = useState(empty); const [f, setF] = useState(empty);   // the filters apply with Search / Enter
+  const [d, setD] = useState(null); const [loading, setLoading] = useState(false); const [page, setPage] = useState(1); const [size, setSize] = useState(50);
+  const clean = (x) => Object.fromEntries(Object.entries(x).filter(([, v]) => v));
+  const load = useCallback(() => {
+    setLoading(true);
+    return api.get(`/${type}/mac-table`, { params: { page, pageSize: size, ...clean(f) } }).then((r) => setD(r.data)).catch((e) => message.error(errMsg(e))).finally(() => setLoading(false));
+  }, [type, f, page, size, message]);
+  useEffect(() => { load(); }, [load]);
+  const search = () => { setPage(1); setF({ ...draft, q: draft.q.trim(), host: draft.host.trim() }); };
+  const s = d?.summary;
+  const cols = [
+    { title: 'VM Name', dataIndex: 'name', render: (v) => <b>{v}</b> },
+    { title: 'Hostname', dataIndex: 'hostname', render: (v) => v || <span style={{ color: 'var(--faint)' }}>Not Available</span> },
+    { title: type === 'vmware' ? 'ESXi Host' : 'Node', dataIndex: 'host', render: (v) => v || '-' },
+    { title: 'OS Type', dataIndex: 'os', render: (v) => v || '-' },
+    { title: 'VM IPs', dataIndex: 'vm_ips', render: lines },
+    { title: 'MAC Address(es)', dataIndex: 'mac_addresses', render: (v) => (v && v.length ? <div style={{ display: 'grid', gap: 4 }}>{v.map((m) => <Tag key={m} color={m && 'green'} className="mono" style={{ margin: 0, width: 'fit-content' }}>{m}</Tag>)}</div> : '-') },
+    { title: 'Mapped IP(s)', dataIndex: 'mapped_ips', render: (v) => (v && v.length ? v.map((x) => <div key={x} style={{ color: '#389e0d', fontWeight: 500 }}>{x}</div>) : <span style={{ color: 'var(--faint)' }}>—</span>) },
+    { title: 'LAN / VLAN', dataIndex: 'lan_vlan', render: lines },
+    { title: 'Data Retrieved', dataIndex: 'data_retrieved', render: lines },
+    { title: 'Match', dataIndex: 'matched', align: 'center', render: (v) => (v ? <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 18 }} /> : <CloseCircleOutlined style={{ color: '#bfbfbf', fontSize: 18 }} />) },
+    { title: 'Power', dataIndex: 'is_off', render: (v) => <Tag color={v ? 'default' : 'green'}>{v ? 'Off' : 'On'}</Tag> },
+    { title: 'Source', dataIndex: 'source', render: (v) => v || '-' },
+  ];
+  return (<>
+    {s && <div className="stat-grid"><Stat label="Total VMs" value={s.total.toLocaleString()} /><Stat label="Matched" value={s.matched.toLocaleString()} tone="good" /><Stat label="Unmatched" value={s.unmatched.toLocaleString()} tone={s.unmatched ? 'warn' : ''} />
+      <Stat label="Mapping Entries" value={s.entries.toLocaleString()} /></div>}
+    {s && s.entries === 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="No MAC mapping file has been uploaded yet." description="Upload CSV / XLSX files under Administration > MAC Mapping to see the mapped IP, LAN and VLAN of each VM here." />}
+    <div className="toolbar" style={{ flexWrap: 'wrap' }}>
+      <b>{d ? `${d.total.toLocaleString()} VMs` : ''}</b><div className="grow" />
+      <Input allowClear prefix={<SearchOutlined />} placeholder="Search name, IP, MAC..." style={{ width: 230 }} value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })} onPressEnter={search} />
+      <Select allowClear placeholder="Match" style={{ width: 130 }} value={draft.match} onChange={(v) => setDraft({ ...draft, match: v })} options={[{ value: 'matched', label: 'Matched' }, { value: 'unmatched', label: 'Unmatched' }]} />
+      <Select allowClear placeholder="Power" style={{ width: 120 }} value={draft.power} onChange={(v) => setDraft({ ...draft, power: v })} options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />
+      <Select allowClear placeholder="Server" style={{ width: 150 }} value={draft.server_id} onChange={(v) => setDraft({ ...draft, server_id: v })} options={servers.map((x) => ({ value: x.id, label: x.name }))} />
+      <Input allowClear placeholder={type === 'vmware' ? 'ESXi Host IP...' : 'Node / host IP...'} style={{ width: 160 }} value={draft.host} onChange={(e) => setDraft({ ...draft, host: e.target.value })} onPressEnter={search} />
+      <Button icon={<SearchOutlined />} onClick={search}>Search</Button>
+      <Tooltip title="Reload"><Button icon={<ReloadOutlined />} onClick={load} /></Tooltip>
+      <Button icon={<DownloadOutlined />} onClick={() => download(`/${type}/mac-table/csv`, `${type}-mac-lookup.csv`, clean(f))}>Export CSV</Button>
+    </div>
+    <Table rowKey="id" size="small" loading={loading} dataSource={d?.rows || []} columns={cols} scroll={{ x: 'max-content' }}
+      pagination={{ current: page, pageSize: size, total: d?.total || 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], onChange: (p, sz) => { setPage(p); setSize(sz); } }} />
+  </>);
+}
+
 export default function DiscoveryPage({ type, title, sub }) {
   const { message } = App.useApp(); const { canWrite } = useAuth();
   const t = useServerTable(`/${type}/vms`, {}, 50);
   const [servers, setServers] = useState([]); const [running, setRunning] = useState(false);
-  const [tab, setTab] = useState('vms'); const [data, setData] = useState({}); const [mac, setMac] = useState(''); const [macRes, setMacRes] = useState(null);
-  const [sched, setSched] = useState(null);
+  const [tab, setTab] = useState('vms'); const [data, setData] = useState({});   const [sched, setSched] = useState(null);
 
   useEffect(() => { api.get(`/${type}/servers`).then((r) => setServers(r.data)); api.get(`/${type}/schedule`).then((r) => setSched(r.data)); }, [type]);
   const loadTab = useCallback(async (k) => {
@@ -114,7 +166,6 @@ export default function DiscoveryPage({ type, title, sub }) {
       t.reload(); loadTab(tab); api.get(`/${type}/servers`).then((x) => setServers(x.data));
     } catch (e) { message.error(errMsg(e)); } finally { setRunning(false); }
   };
-  const lookup = async () => { try { setMacRes((await api.get(`/${type}/mac-lookup`, { params: { mac } })).data); } catch (e) { message.error(errMsg(e)); } };
   const saveSched = async (patch) => { const n = { ...sched, ...patch }; setSched(n); try { setSched((await api.put(`/${type}/schedule`, n)).data); } catch (e) { message.error(errMsg(e)); } };
 
   const vmCols = [
@@ -155,15 +206,7 @@ export default function DiscoveryPage({ type, title, sub }) {
         columns={[{ title: 'VM', dataIndex: 'vm_name' }, { title: 'Snapshot', dataIndex: 'snapshot' }, { title: 'Description', dataIndex: 'description' }, { title: 'Created', dataIndex: 'created_at', render: (v) => (v ? dayjs(v).format('D MMM YYYY') : '-') }, { title: 'Server', dataIndex: 'server_name' }]} /></>) },
     { key: 'stale', label: 'Stale VMs', children: !d.stale ? null : <Table rowKey="id" size="small" dataSource={d.stale} pagination={pager(25, (d.stale)?.length ?? 0)} locale={{ emptyText: 'Nothing stale' }}
       columns={[{ title: 'VM', dataIndex: 'name' }, { title: 'Reason', dataIndex: 'reason' }, { title: 'Server', dataIndex: 'server_name' }, { title: 'Last seen', dataIndex: 'last_seen', render: (v) => dayjs(v).format('D MMM YYYY HH:mm') }]} /> },
-    { key: 'mac', label: 'MAC lookup', children: (<>
-      <Space.Compact style={{ width: 420, marginBottom: 12 }}><Input value={mac} onChange={(e) => setMac(e.target.value)} onPressEnter={lookup} placeholder="Full or partial MAC, e.g. AA:BB:CC" /><Button type="primary" onClick={lookup}>Look up</Button></Space.Compact>
-      {macRes && <><b>Discovered ({macRes.discovered.length})</b><Table rowKey="id" size="small" pagination={false} dataSource={macRes.discovered} style={{ marginBottom: 16 }} columns={[{ title: 'VM', dataIndex: 'name' }, { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <span className="mono">{(v || []).join(', ')}</span> }, { title: 'IP', dataIndex: 'ip_address' }, { title: 'Server', dataIndex: 'server_name' }]} />
-        <b>From uploaded mapping files ({(macRes.mapping || []).length})</b><Table rowKey="mac" size="small" pagination={false} dataSource={macRes.mapping || []} style={{ marginBottom: 16 }} scroll={{ x: 'max-content' }}
-          locale={{ emptyText: 'No match in the uploaded MAC mapping files' }}
-          columns={[{ title: 'MAC', dataIndex: 'mac', render: (v) => <span className="mono">{v}</span> }, { title: 'IP', dataIndex: 'ip' }, { title: 'LAN segment', dataIndex: 'lan_segment', render: (v) => v || '-' },
-            { title: 'VLAN group', dataIndex: 'vlan_group', render: (v) => v || '-' }, { title: 'Data retrieved', dataIndex: 'data_retrieved', render: (v) => v || '-' }, { title: 'File', dataIndex: 'filename' }]} />
-        <b>In inventory ({macRes.inventory.length})</b><Table rowKey={(r) => `${r.source}-${r.id}`} size="small" pagination={false} dataSource={macRes.inventory} columns={[{ title: 'Inventory', dataIndex: 'source' }, { title: 'Name', render: (_, r) => r.vm_name || r.hostname }, { title: 'MAC', dataIndex: 'mac_address', render: (v) => <span className="mono">{v}</span> }, { title: 'IP', dataIndex: 'ip_address' }]} /></>}
-    </>) },
+    { key: 'mac', label: 'MAC lookup', children: <MacLookupTab type={type} servers={servers} /> },
     { key: 'filled', label: 'Filled', children: <FilledTab type={type} servers={servers} /> },
     { key: 'servers', label: 'Servers', children: (<>
       {sched && canWrite && <div className="toolbar"><Switch checked={sched.enabled} onChange={(v) => saveSched({ enabled: v })} /><span>Run discovery automatically every</span>

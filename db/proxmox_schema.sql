@@ -54,3 +54,6 @@ ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS realm VARCHAR(32) NOT NULL 
 ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS password_encrypted TEXT;
 ALTER TABLE proxmox_servers ALTER COLUMN token_id DROP NOT NULL;
 ALTER TABLE proxmox_servers ALTER COLUMN token_secret_encrypted DROP NOT NULL;
+
+-- Host name of the guest (LXC config / QEMU guest agent), shown on the MAC lookup tab.
+ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);

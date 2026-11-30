@@ -17,7 +17,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'username', 'verify_ssl', 'is_standalone_esxi', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.moid AS ref, v.name, v.power_state AS state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
       v.cpu_count, v.memory_mb, v.host_name AS host, v.cluster, v.datacenter, v.snapshot_count, v.last_seen, v.tools_status AS extra,
-      (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder
+      v.guest_hostname, (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder
       FROM vmware_vms v JOIN vmware_servers s ON s.id = v.server_id`,
     offLabel: 'Powered off', svc: () => require('../services/vmwareService'), sched: () => require('../services/vmwareSchedulerService'),
   },
@@ -27,7 +27,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
       v.cpu_count, v.memory_mb, v.node AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
-      (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
+      v.guest_hostname, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
@@ -185,6 +185,54 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({ discovered: disc, inventory: inv, mapping: await require('./macMappingController').lookup(key) });
   };
 
+  // ---- "MAC lookup" tab: every VM with what the uploaded MAC mapping files say about its MAC addresses.
+  const MATCHED = "EXISTS (SELECT 1 FROM unnest(t.mac_addresses) m JOIN mac_mapping_entries e ON e.mac_key = upper(regexp_replace(m, '[^0-9A-Fa-f]', '', 'g')))";
+  const macTableRows = async (q, limit, offset) => {
+    const p = []; const w = ['NOT t.is_template'];
+    if (q.server_id) { p.push(parseInt(q.server_id, 10)); w.push(`t.server_id = $${p.length}`); }
+    if (q.match === 'matched') w.push(MATCHED); else if (q.match === 'unmatched') w.push(`NOT ${MATCHED}`);
+    if (q.power === 'on') w.push('NOT t.is_off'); else if (q.power === 'off') w.push('t.is_off');
+    if (q.host) { p.push(`%${String(q.host).replace(/[%_\\]/g, '\\$&')}%`); w.push(`(t.host ILIKE $${p.length} OR t.source ILIKE $${p.length})`); }
+    if (q.q) {
+      p.push(`%${String(q.q).replace(/[%_\\]/g, '\\$&')}%`); const n = p.length; const key = macKey(q.q);
+      const hexMac = /[:-]/.test(q.q) && key.length >= 4 ? ` OR upper(regexp_replace(array_to_string(t.mac_addresses, ''), '[^0-9A-Fa-f]', '', 'g')) LIKE '%${key}%'` : '';   // key is hex digits only
+      w.push(`(t.name ILIKE $${n} OR t.guest_hostname ILIKE $${n} OR t.ip_address ILIKE $${n} OR t.os ILIKE $${n} OR t.host ILIKE $${n} OR array_to_string(t.mac_addresses, ',') ILIKE $${n}${hexMac}
+        OR EXISTS (SELECT 1 FROM unnest(t.mac_addresses) m JOIN mac_mapping_entries e ON e.mac_key = upper(regexp_replace(m, '[^0-9A-Fa-f]', '', 'g')) WHERE e.ip ILIKE $${n}))`);
+    }
+    const base = `FROM (SELECT x.*, sv.host AS source FROM (${T.view}) x LEFT JOIN ${T.serversTable} sv ON sv.id = x.server_id) t WHERE ${w.join(' AND ')}`;
+    const total = (await db.query(`SELECT COUNT(*)::int n ${base}`, p)).rows[0].n;
+    const rows = (await db.query(`SELECT t.*, ${MATCHED} AS matched ${base} ORDER BY lower(t.name), t.id${limit ? ` LIMIT ${limit} OFFSET ${offset}` : ''}`, p)).rows;
+    const mm = require('./macMappingController');
+    const map = await mm.lookupMacs(rows.flatMap((r) => r.mac_addresses || []));
+    const uniq = (a) => [...new Set(a.filter(Boolean))];
+    const out = rows.map((v) => {
+      const hits = (v.mac_addresses || []).map((m) => map.get(mm.macKeyOf(m))).filter(Boolean);
+      return { id: v.id, name: v.name, hostname: v.guest_hostname || null, host: v.host, os: v.os, vm_ips: v.ip_source ? [] : uniq([v.ip_address]), mac_addresses: v.mac_addresses || [],
+        mapped_ips: uniq(hits.map((h) => h.ip)), lan_vlan: uniq(hits.map((h) => [h.lan_segment, h.vlan_group].filter(Boolean).join(' / '))), data_retrieved: uniq(hits.map((h) => h.data_retrieved)),
+        matched: !!v.matched, is_off: !!v.is_off, state: v.state, source: v.source || null, server_name: v.server_name };
+    });
+    return { rows: out, total };
+  };
+
+  const macTable = async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
+    const { rows, total } = await macTableRows(req.query, pageSize, (page - 1) * pageSize);
+    const [s] = (await db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE ${MATCHED})::int AS matched FROM (${T.view}) t WHERE NOT t.is_template`)).rows;
+    const entries = (await db.query('SELECT COUNT(DISTINCT mac_key)::int n FROM mac_mapping_entries')).rows[0].n;
+    res.json({ rows, total, page, pageSize, summary: { total: s.total, matched: s.matched, unmatched: s.total - s.matched, entries } });
+  };
+
+  const macTableCsv = async (req, res) => {
+    const { rows } = await macTableRows(req.query, 50000, 0);
+    audit(req, 'export', `${typeKey}_mac_lookup`, null, { rows: rows.length });
+    sendCsv(res, `${typeKey}-mac-lookup-${new Date().toISOString().slice(0, 10)}.csv`,
+      [['name', 'VM Name'], ['hostname', 'Hostname'], ['host', 'Host'], ['os', 'OS Type'], ['vm_ips', 'VM IPs'], ['macs', 'MAC Address(es)'], ['mapped_ips', 'Mapped IP(s)'], ['lan_vlan', 'LAN / VLAN'],
+       ['data_retrieved', 'Data Retrieved'], ['match', 'Match'], ['power', 'Power'], ['source', 'Source']].map(([key, label]) => ({ key, label })),
+      rows.map((r) => ({ ...r, vm_ips: r.vm_ips.join(' '), macs: r.mac_addresses.join(' '), mapped_ips: r.mapped_ips.join(' '), lan_vlan: r.lan_vlan.join(' | '), data_retrieved: r.data_retrieved.join(' | '),
+        match: r.matched ? 'Matched' : 'Unmatched', power: r.is_off ? 'Off' : 'On' })));
+  };
+
   // ---- "Filled" tab: Name, Status, IP, MAC, OS version, host IP. A VM without an IP gets it from the uploaded MAC mapping files.
   const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
   const filledRows = async (req, q, limit, offset) => {
@@ -332,5 +380,5 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({ ok: true });
   };
 
-  return { servers, discover, list, exportCsv, dashboard, drift, topology, snapshots, stale, macLookup, filled, filledApply, filledCsv, inventoryDefaults, addToInventory, schedule, editVm };
+  return { servers, discover, list, exportCsv, dashboard, drift, topology, snapshots, stale, macLookup, macTable, macTableCsv, filled, filledApply, filledCsv, inventoryDefaults, addToInventory, schedule, editVm };
 };

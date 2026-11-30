@@ -106,7 +106,7 @@ exports.lookupMacs = async (macs) => {
   const keys = [...new Set(macs.map(macKeyOf).filter((k) => k.length === 12))];
   if (!keys.length) return new Map();
   const { rows } = await db.query(
-    `SELECT DISTINCT ON (e.mac_key) e.mac_key, e.ip, e.lan_segment, e.vlan_group, f.filename FROM mac_mapping_entries e JOIN mac_mapping_files f ON f.id = e.file_id
+    `SELECT DISTINCT ON (e.mac_key) e.mac_key, e.ip, e.lan_segment, e.vlan_group, e.data_retrieved, f.filename FROM mac_mapping_entries e JOIN mac_mapping_files f ON f.id = e.file_id
      WHERE e.mac_key = ANY($1::text[]) ORDER BY e.mac_key, f.uploaded_at DESC, f.id DESC`, [keys]);
   return new Map(rows.map((r) => [r.mac_key, r]));
 };

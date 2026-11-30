@@ -74,3 +74,6 @@ ALTER TABLE vmware_vms ADD COLUMN IF NOT EXISTS ip_source VARCHAR(16);
 
 -- Server registered automatically from an inventory record whose OS Type is VMware ESXi / vCenter.
 ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS record_id BIGINT;
+
+-- Host name reported by the guest (VMware Tools), shown on the MAC lookup tab.
+ALTER TABLE vmware_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);
