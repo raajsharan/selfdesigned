@@ -89,7 +89,8 @@ function cleanTable(table, fields) {
   const fieldKeys = new Set(fields.filter((f) => !['password', 'hostname_suggest'].includes(f.type)).map((f) => f.key));
   const filters = (Array.isArray(table?.filters) ? table.filters : []).filter((k) => fieldKeys.has(k)).slice(0, 8);
   const sortKey = table?.sort?.key;
-  return { columns, filters, pageSize: [10, 25, 50, 100, 200].includes(Number(table?.pageSize)) ? Number(table.pageSize) : 25,
+  return { columns, filters, showPasswords: table?.showPasswords !== false,   // off = the listing never shows the password column(s)
+    pageSize: [10, 25, 50, 100, 200].includes(Number(table?.pageSize)) ? Number(table.pageSize) : 25,
     sort: keys.has(sortKey) && sortKey !== '_page' ? { key: sortKey, order: table.sort.order === 'asc' ? 'asc' : 'desc' } : { key: '_updated_at', order: 'desc' } };
 }
 

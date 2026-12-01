@@ -62,8 +62,10 @@ export default function RecordsPage({ page }) {
     const defs = cfg.table?.columns || [];
     const ordered = [...defs.filter((c) => c.fixed), ...defs.filter((c) => !c.fixed)];
     // Every password field gets a column (masked, with an eye icon), also on pages designed before and after this; the designer can still place it.
+    // The Page Designer's "Show password column" switch turns all of them off (it is on unless switched off).
+    const showPw = cfg.table?.showPasswords !== false;
     const listed = new Set(ordered.map((c) => c.key));
-    const withPw = [...ordered, ...cfg.fields.filter((f) => f.type === 'password' && !listed.has(f.key)).map((f) => ({ key: f.key }))];
+    const withPw = [...ordered, ...(showPw ? cfg.fields.filter((f) => f.type === 'password' && !listed.has(f.key)).map((f) => ({ key: f.key })) : [])].filter((c) => showPw || fields[c.key]?.type !== 'password');
     const cols = withPw.map((c) => {
       const f = fields[c.key]; const meta = META[c.key];
       if (f?.type === 'password') return { title: f.label, key: c.key, width: c.width || 190, fixed: c.fixed ? 'left' : undefined, render: (_, r) => <PasswordCell slug={page.slug} record={r} fieldKey={c.key} /> };

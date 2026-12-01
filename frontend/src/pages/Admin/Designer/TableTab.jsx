@@ -1,4 +1,4 @@
-import { Alert, Button, InputNumber, Select, Tooltip } from 'antd';
+import { Alert, Button, InputNumber, Select, Switch, Tooltip } from 'antd';
 import { ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, LockFilled, UnlockOutlined } from '@ant-design/icons';
 import { Draggable, DropZone, move } from '../../../components/dnd';
 
@@ -8,6 +8,8 @@ export default function TableTab({ config, setConfig }) {
   const table = config.table;
   const all = [...config.fields.filter((f) => f.type !== 'hostname_suggest').map((f) => ({ key: f.key, label: f.label })), ...META_COLS];
   const label = (k) => all.find((a) => a.key === k)?.label || k;
+  const pwFields = config.fields.filter((f) => f.type === 'password'); const hasPw = pwFields.length > 0; const showPw = table.showPasswords !== false;
+  const pwLabels = pwFields.map((f) => f.label).join(', ');
   const used = new Set(table.columns.map((c) => c.key));
   const palette = all.filter((a) => !used.has(a.key));
   // Frozen columns always sit first (a sticky column in the middle of a table would overlap its neighbours).
@@ -35,6 +37,11 @@ export default function TableTab({ config, setConfig }) {
       </DropZone>
 
       <div style={{ minWidth: 0 }}>
+        {hasPw && <div className="designer-pane" style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <Switch checked={showPw} onChange={(v) => setTable((t) => ({ ...t, showPasswords: v }))} />
+          <b>Show the password column on the listing</b>
+          <span style={{ color: 'var(--muted)', fontSize: 12 }}>{pwLabels}: masked, with an eye icon to reveal it for users who may view passwords (each reveal is audited). {showPw ? 'A password field you have not placed below is added at the end of the table.' : 'Switched off: the listing does not show it at all.'}</span>
+        </div>}
         {!table.columns.length && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Drag the columns you want to see into the table below" />}
         <div className="designer-pane">
           <b>Table</b> <span style={{ color: 'var(--muted)', fontSize: 12 }}>(column order, left to right, wrapping onto the next row; lock a column to freeze it at the left while scrolling)</span>
