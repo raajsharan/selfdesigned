@@ -6,7 +6,7 @@ const { audit } = require('../services/auditService');
 const { bad } = require('../utils/httpError');
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const short = (n) => String(n || '').trim().toLowerCase().split('.')[0];
+const short = require('../utils/shortName');
 const HEADERS = {
   hostname: ['name', 'dnsname', 'hostname', 'netbiosname', 'fqdn', 'assetname', 'host'], ip_address: ['ipaddress', 'ip', 'ipv4address', 'ipv4', 'ipaddresses'],
   mac_address: ['macaddress', 'mac', 'macaddresses'], os: ['operatingsystem', 'os', 'operatingsystems'],

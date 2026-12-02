@@ -17,7 +17,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'username', 'verify_ssl', 'is_standalone_esxi', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.moid AS ref, v.name, v.power_state AS state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
       v.cpu_count, v.memory_mb, v.host_name AS host, v.cluster, v.datacenter, v.snapshot_count, v.last_seen, v.tools_status AS extra,
-      v.guest_hostname, (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder
+      v.guest_hostname, v.disk_gb, (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder
       FROM vmware_vms v JOIN vmware_servers s ON s.id = v.server_id`,
     offLabel: 'Powered off', svc: () => require('../services/vmwareService'), sched: () => require('../services/vmwareSchedulerService'),
   },
@@ -27,7 +27,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
       v.cpu_count, v.memory_mb, v.node AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
-      v.guest_hostname, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
+      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
@@ -112,7 +112,10 @@ module.exports = function buildDiscoveryController(typeKey) {
     const total = (await db.query(`SELECT COUNT(*)::int n FROM (${T.view}) t WHERE ${sql}`, p)).rows[0].n;
     const { rows } = await db.query(`SELECT * FROM (${T.view}) t WHERE ${sql} ORDER BY lower(name) LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, p);
     const idx = await loadInventoryIndex();
-    res.json({ rows: rows.map((v) => ({ ...v, in_inventory: classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx).status !== 'not_in_inventory' })), total, page, pageSize });
+    res.json({ rows: rows.map((v) => {
+      const cl = classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx); const seen = cl.status !== 'not_in_inventory' ? redact(cl, req.user) : null;
+      return { ...v, in_inventory: cl.status !== 'not_in_inventory', inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null };
+    }), total, page, pageSize });
   };
 
   const exportCsv = async (req, res) => {
@@ -248,16 +251,18 @@ module.exports = function buildDiscoveryController(typeKey) {
     const mk = require('./macMappingController').macKeyOf;
 
     // Host IP: the host name when it is an IP; else the IP of the inventory record of that host (pages this user may open); else the server's address for a standalone host.
-    const recs = (await db.query(`SELECT p.slug, r.hostname, r.vm_name, r.ip_address, r.department, r.location FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
-      WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND r.ip_address IS NOT NULL`)).rows.filter((r) => req.user.pages.has(pageKey(r.slug)));
-    const byName = new Map(); const byShort = new Map(); const short = (s) => String(s || '').toLowerCase().split('.')[0];
+    // The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page (its department, location and assigned user are used for the VM).
+    const venv = (r) => (/virtual[\s_-]*env/i.test(`${r.title} ${r.slug}`) ? 1 : 0);
+    const recs = (await db.query(`SELECT p.slug, p.title, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
+      WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND r.ip_address IS NOT NULL`)).rows.filter((r) => req.user.pages.has(pageKey(r.slug))).sort((a, b) => venv(a) - venv(b));
+    const byName = new Map(); const byShort = new Map(); const short = require('../utils/shortName');
     for (const r of recs) for (const n of [r.hostname, r.vm_name]) if (n) { byName.set(String(n).toLowerCase(), r); byShort.set(short(n), r); }
     const servers = new Map((await db.query(`SELECT id, host${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
     const nodes = typeKey === 'proxmox' ? new Map((await db.query(`SELECT server_id, COUNT(DISTINCT host)::int n FROM (${T.view}) t GROUP BY server_id`)).rows.map((r) => [r.server_id, r.n])) : null;
     const hostInfo = (v) => {   // { ip, department, location } of the host the VM runs on
       const h = v.host; if (!h) return { ip: null };
       const r = byName.get(String(h).toLowerCase()) || byShort.get(short(h)) || [...byName.values()].find((x) => x.ip_address === h) || null;
-      const dep = r ? { department: r.department, location: r.location } : {};
+      const dep = r ? { department: r.department, location: r.location, owner: r.asset_owner, record_page: r.slug } : {};
       if (IPV4.test(h)) return { ip: h, ...dep };
       if (r) return { ip: r.ip_address, ...dep };
       const s = servers.get(v.server_id);
@@ -268,10 +273,12 @@ module.exports = function buildDiscoveryController(typeKey) {
     const out = rows.map((v) => {
       let ip = v.ip_address || null; let source = v.ip_source === 'mac_mapping' ? 'mac_mapping' : ip ? 'discovered' : null; let pending = false;
       if (!ip) { const hit = (v.mac_addresses || []).map((m) => map.get(mk(m))).find(Boolean); if (hit) { ip = hit.ip; source = 'mac_mapping'; pending = true; } }
-      const in_inventory = classify({ name: v.name, ip, macs: v.mac_addresses }, idx).status !== 'not_in_inventory';
+      const cl = classify({ name: v.name, ip, macs: v.mac_addresses }, idx); const in_inventory = cl.status !== 'not_in_inventory';
+      const seen = in_inventory ? redact(cl, req.user) : null;   // where it was found (not shown for a page the user cannot open)
       const hi = hostInfo(v);
-      return { id: v.id, name: v.name, state: v.state, is_off: v.is_off, in_inventory, ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
-        host_department: hi.department || null, host_location: hi.location || null, cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name };
+      return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null,
+        ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
+        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name };
     });
     return { rows: out, total };
   };
@@ -311,9 +318,9 @@ module.exports = function buildDiscoveryController(typeKey) {
     const pick = (list) => list.filter((x) => low.includes(String(x.value).toLowerCase())).sort((a, b) => b.value.length - a.value.length)[0];
     const hit = pick(vers.filter((x) => !x.parent_value || !os_type || String(x.parent_value).toLowerCase() === os_type.toLowerCase())) || pick(vers);
     res.json({
-      name: v.name, hostname: v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
-      server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null,
-      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location,
+      name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
+      server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
+      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page,
     });
   };
 
@@ -335,20 +342,28 @@ module.exports = function buildDiscoveryController(typeKey) {
       throw conflict(seen.asset.restricted ? 'Already in inventory (on a page you cannot open)' : `Already in inventory (${hit.asset.source} #${hit.asset.id}, matched by ${hit.matched_by})`);
     }
     // Fill whichever fields this page has, found by role. Roles the page does not define are simply skipped.
-    const values = { name: o.vm_name || v.name, hostname: o.hostname || v.name, ip: o.ip_address || v.ip_address, mac, os: o.os_type || guessOsType(v.os) || v.os,
-      status: o.server_status || (v.is_off ? 'Inactive' : 'Active'), department: o.department, location: o.location, asset_tag: o.asset_tag };
+    const values = { name: o.vm_name || v.name, hostname: o.hostname || v.guest_hostname || v.name, ip: o.ip_address || v.ip_address, mac, os: o.os_type || guessOsType(v.os) || v.os,
+      status: o.server_status || (v.is_off ? 'Inactive' : 'Active'), department: o.department, location: o.location, asset_tag: o.asset_tag, owner: o.assigned_user };
     const data = {};
     for (const [role, val] of Object.entries(values)) if (rk[role] && val) data[rk[role]] = val;
     // Details without a role (OS version, host, host IP, CPU, memory...) go into the page's field with a matching name, when it has one.
     const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const usable = (page.config.fields || []).filter((f) => !f.role && !['password', 'boolean', 'date', 'hostname_suggest'].includes(f.type));
     const named = (re) => usable.find((f) => re.test(norm(f.label)) || re.test(norm(f.key)));
+    // Sizes go in the unit the field's name asks for: "RAM (GB)", "Total Disks (TB)", "Memory (MB)". GB when it does not say.
+    const sized = (gb, f) => {
+      const n = Number(gb); if (!f || gb === undefined || gb === null || gb === '' || !Number.isFinite(n)) return gb;
+      const unit = (`${f.label} ${f.key}`.match(/(?:^|[\s_(\[])(tb|gb|mb)(?:$|[\s_)\]])/i) || [])[1];
+      return /^tb$/i.test(unit || '') ? Math.round((n / 1024) * 100) / 100 : /^mb$/i.test(unit || '') ? Math.round(n * 1024) : n;
+    };
+    const ramF = named(/^(ram|memory|ramgb|ramtb|rammb|memorygb|memorymb|vmemory|totalram|totalmemory)$/);
+    const diskF = named(/^(disk|disks|diskgb|disktb|diskmb|disksize|disksizegb|totaldisk|totaldisks|totaldiskgb|totaldisktb|totaldiskstb|totaldisksgb|storage|storagegb|storagetb|totalstorage)$/);
     const extra = [
+      [sized(o.memory_gb, ramF), ramF], [sized(o.disk_gb, diskF), diskF],
       [o.os_version, named(/^(os|operatingsystem)version$|^osver(sion)?$/)],
       [IPV4.test(String(o.host_ip || '')) ? o.host_ip : null, named(/^(host|hosted|esxi|hypervisor|parent|vmhost)(ed)?(server)?ip(address)?$|^ipof(the)?(esxi)?host$|^hostipaddress$/)],
       [o.host_name, named(/^(host|hostedon|esxihost|hypervisor|parenthost|hostserver|vmhost|hostmachine)$/)],
       [o.cpu_count, named(/^(vcpu|vcpus|cpu|cpus|cpucount|numcpu|numberofcpu|cpucores|cores)$/)],
-      [o.memory_gb, named(/^(ram|memory|ramgb|memorygb|vmemory)$/)],
       [o.cluster, named(/^cluster$/)], [o.datacenter, named(/^datacenter$/)],
     ];
     for (const [val, f] of extra) if (f && val !== undefined && val !== null && val !== '' && data[f.key] === undefined) data[f.key] = val;

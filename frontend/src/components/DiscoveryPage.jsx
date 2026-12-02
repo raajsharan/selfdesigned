@@ -9,6 +9,7 @@ import useServerTable from './useServerTable';
 import AddToInventoryModal from './AddToInventoryModal';
 import CrudTable from './CrudTable';
 import { pager } from '../utils/pager';
+import { usePages } from '../context/PagesContext';
 
 const SERVER_FIELDS = {
   vmware: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'vCenter / ESXi host', required: true, help: 'Hostname or IP, without https://' }, { name: 'username', label: 'Username', required: true },
@@ -21,6 +22,13 @@ const SERVER_FIELDS = {
     { name: 'token_id', label: 'API token ID (optional, overrides the password)', help: 'Format: user@realm!tokenid', max: 255 }, { name: 'token_secret', label: 'API token secret', type: 'password' },
     { name: 'verify_ssl', label: 'Verify TLS certificate', type: 'bool', default: true }, { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
+/** "In inventory", with where it was found (the page, and whether it matched by MAC, IP or name) so it can be looked up there. */
+function InvTag({ r }) {
+  const { pages } = usePages();
+  const title = r.inventory_page ? (pages.find((p) => p.slug === r.inventory_page) || {}).title || r.inventory_page : null;
+  const by = { mac: 'MAC address', ip: 'IP address', name: 'name' }[r.inventory_by];
+  return <Tooltip title={title ? `Found on "${title}"${by ? `, matched by ${by}` : ''}` : 'Found on a page you cannot open'}><Tag color="green" style={{ cursor: 'help' }}>In inventory</Tag></Tooltip>;
+}
 const stateTag = (s) => <Tag color={/on|run/i.test(s || '') && !/off/i.test(s || '') ? 'green' : /off|stop/i.test(s || '') ? 'default' : 'blue'}>{(s || 'unknown').replace('POWERED_', '').toLowerCase()}</Tag>;
 
 function BarList({ rows }) {
@@ -85,7 +93,7 @@ function FilledTab({ type, servers }) {
         { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <MacCell macs={v} /> },
         { title: 'OS Version', dataIndex: 'os', render: (v) => v || '-' },
         { title: 'Host IP Address', dataIndex: 'host_ip', render: (v, r) => v || <Tooltip title={r.host ? `Host: ${r.host}` : ''}><span style={{ color: 'var(--faint)' }}>-</span></Tooltip> },
-        { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <Tag color="green">In inventory</Tag> : (canWrite ? <Button size="small" icon={<PlusOutlined />} onClick={() => setAdd(r)}>Add</Button> : <Tag>Not in inventory</Tag>) },
+        { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <InvTag r={r} /> : (canWrite ? <Button size="small" icon={<PlusOutlined />} onClick={() => setAdd(r)}>Add</Button> : <Tag>Not in inventory</Tag>) },
       ]} />
     <AddToInventoryModal type={type} vm={add} open={!!add} onClose={() => setAdd(null)} onDone={() => { setAdd(null); load(); }} />
   </>);
@@ -175,7 +183,7 @@ export default function DiscoveryPage({ type, title, sub }) {
     { title: 'OS', dataIndex: 'os', ellipsis: true, render: (v) => v || '-' }, { title: type === 'vmware' ? 'Host' : 'Node', dataIndex: 'host', render: (v) => v || '-' },
     ...(type === 'vmware' ? [{ title: 'Cluster', dataIndex: 'cluster', render: (v) => v || '-' }] : []), { title: 'Server', dataIndex: 'server_name' },
     { title: 'CPU / RAM', render: (_, r) => `${r.cpu_count || '-'} / ${r.memory_mb ? `${Math.round(r.memory_mb / 1024)} GB` : '-'}` },
-    { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <Tag color="green">In inventory</Tag> : <Tag>Not in inventory</Tag> },
+    { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <InvTag r={r} /> : <Tag>Not in inventory</Tag> },
   ];
 
   const d = data;

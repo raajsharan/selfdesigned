@@ -75,6 +75,16 @@ async function retrieve(ctx, type, paths) {
   return out;
 }
 
+/** Total size (GB, one decimal) of the virtual disks in a VM's device list; null when there is none. */
+const diskGb = (dev) => {
+  let bytes = 0;
+  for (const m of String(dev || '').split(/(?=<VirtualDevice\b|<device\b)/)) {
+    if (!/VirtualDisk/.test(m.slice(0, 200))) continue;
+    const b = m.match(/<capacityInBytes>(\d+)<\/capacityInBytes>/); const k = m.match(/<capacityInKB>(\d+)<\/capacityInKB>/);
+    bytes += b ? Number(b[1]) : k ? Number(k[1]) * 1024 : 0;
+  }
+  return bytes ? Math.round((bytes / 1073741824) * 10) / 10 : null;
+};
 const numOrNull = (p) => { const n = p && parseInt(p.text, 10); return Number.isFinite(n) ? n : null; };
 const POWER = { poweredOn: 'POWERED_ON', poweredOff: 'POWERED_OFF', suspended: 'SUSPENDED' };   // the same words the REST path stores
 
@@ -125,6 +135,7 @@ async function fetchInventory(server, password) {
         moid: v.moid, name: p.name ? p.name.text : v.moid, power_state: p['runtime.powerState'] ? POWER[p['runtime.powerState'].text] || p['runtime.powerState'].text : null,
         ip_address: ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : null, mac_addresses: macs, guest_os: os,
         guest_hostname: p['guest.hostName'] && p['guest.hostName'].text ? p['guest.hostName'].text.slice(0, 255) : null,
+        disk_gb: diskGb(dev),
         cpu_count: numOrNull(p['config.hardware.numCPU']), memory_mb: numOrNull(p['config.hardware.memoryMB']),
         host_name: hostRef ? hostName.get(hostRef) || null : null, cluster: null, datacenter, folder: null,
         tools_status: p['guest.toolsStatus'] ? p['guest.toolsStatus'].text : null, snapshot_count: snaps,
@@ -140,4 +151,4 @@ async function fetchInventory(server, password) {
 /** Sign in and out only. Resolves to the product name, e.g. "VMware ESXi 6.7.0 build-14320388". */
 async function test(server, password) { const ctx = await open(server, password); const name = ctx.fullName; await close(ctx); return name; }
 
-module.exports = { fetchInventory, fetchHostStats, test, esc, unesc };
+module.exports = { fetchInventory, fetchHostStats, test, esc, unesc, diskGb };

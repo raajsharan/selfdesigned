@@ -7,7 +7,7 @@ const { audit } = require('../services/auditService');
 
 const TIB = 1024 ** 4;
 const round = (n, d = 1) => (n === null || n === undefined ? null : Math.round(n * 10 ** d) / 10 ** d);
-const shortName = (s) => String(s || '').toLowerCase().split('.')[0];
+const shortName = require('../utils/shortName');
 
 /** One row per host that has capacity data, plus how many discovered hosts have none yet. */
 async function load(req) {

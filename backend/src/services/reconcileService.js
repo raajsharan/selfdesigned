@@ -2,7 +2,7 @@ const db = require('../config/db');
 const { unionSql } = require('../utils/inventoryUnion');
 
 const macKey = (m) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
-const nameKey = (n) => String(n || '').trim().toLowerCase().split('.')[0];
+const nameKey = require('../utils/shortName');
 
 /** Index of live (non-deleted, non-decommissioned) inventory assets for matching discovered VMs. */
 async function loadInventoryIndex() {

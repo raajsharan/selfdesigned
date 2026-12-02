@@ -3,6 +3,8 @@ const { requestJson } = require('../utils/http');
 const { decrypt } = require('../utils/crypto');
 const soap = require('./vmwareSoap');
 
+const gbOf = (bytes) => (bytes > 0 ? Math.round((bytes / 1073741824) * 10) / 10 : null);   // bytes -> GB with one decimal
+
 /** vSphere Automation REST API (vCenter 7.0U2+ / ESXi 7.0U2+). Falls back to the legacy /rest session path. */
 async function openSession(server) {
   const base = `https://${server.host}`;
@@ -81,6 +83,7 @@ async function fetchRest(server) {
         host_name: d.placement && d.placement.host ? hostName.get(d.placement.host) || null : null,
         cluster: place.cluster || null, datacenter: place.datacenter || null,
         folder: d.placement && d.placement.folder ? folderName.get(d.placement.folder) || null : null,
+        disk_gb: gbOf(Object.values(d.disks || {}).reduce((a, x) => a + (Number(x && x.capacity) || 0), 0)),
         tools_status: (d.guest_OS && null) || null, snapshot_count: 0,   // REST API exposes no snapshot data
       };
     });
@@ -101,13 +104,13 @@ async function discover(serverId) {
     await db.withTx(async (c) => {
       for (const v of vms) {
         await c.query(
-          `INSERT INTO vmware_vms (server_id, moid, name, power_state, ip_address, mac_addresses, guest_os, cpu_count, memory_mb, host_name, cluster, datacenter, folder, tools_status, snapshot_count, guest_hostname, last_seen)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())
+          `INSERT INTO vmware_vms (server_id, moid, name, power_state, ip_address, mac_addresses, guest_os, cpu_count, memory_mb, host_name, cluster, datacenter, folder, tools_status, snapshot_count, guest_hostname, disk_gb, last_seen)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now())
            ON CONFLICT (server_id, moid) DO UPDATE SET name = EXCLUDED.name, power_state = EXCLUDED.power_state, ip_address = COALESCE(EXCLUDED.ip_address, vmware_vms.ip_address),
              ip_source = CASE WHEN EXCLUDED.ip_address IS NOT NULL THEN NULL ELSE vmware_vms.ip_source END,
              mac_addresses = EXCLUDED.mac_addresses, guest_os = COALESCE(EXCLUDED.guest_os, vmware_vms.guest_os), cpu_count = EXCLUDED.cpu_count, memory_mb = EXCLUDED.memory_mb,
-             host_name = EXCLUDED.host_name, cluster = EXCLUDED.cluster, datacenter = EXCLUDED.datacenter, folder = EXCLUDED.folder, guest_hostname = COALESCE(EXCLUDED.guest_hostname, vmware_vms.guest_hostname), last_seen = now()`,
-          [serverId, v.moid, v.name, v.power_state, v.ip_address, v.mac_addresses, v.guest_os, v.cpu_count, v.memory_mb, v.host_name, v.cluster, v.datacenter, v.folder, v.tools_status, v.snapshot_count, v.guest_hostname || null]);
+             host_name = EXCLUDED.host_name, cluster = EXCLUDED.cluster, datacenter = EXCLUDED.datacenter, folder = EXCLUDED.folder, guest_hostname = COALESCE(EXCLUDED.guest_hostname, vmware_vms.guest_hostname), disk_gb = COALESCE(EXCLUDED.disk_gb, vmware_vms.disk_gb), last_seen = now()`,
+          [serverId, v.moid, v.name, v.power_state, v.ip_address, v.mac_addresses, v.guest_os, v.cpu_count, v.memory_mb, v.host_name, v.cluster, v.datacenter, v.folder, v.tools_status, v.snapshot_count, v.guest_hostname || null, v.disk_gb || null]);
       }
       for (const h of hosts) {
         await c.query(

@@ -6,7 +6,7 @@ import { usePages } from '../context/PagesContext';
 
 /**
  * Push a discovered VM into a records page. Everything is filled in from the VM and its host: name, IP (discovered or from the MAC mapping), MAC,
- * OS and OS version, status, host and host IP, CPU, memory, and the department and location of the host. The asset tag is the next free tag of the
+ * OS and OS version, status, host and host IP, CPU, memory, disk, and the department, location and assigned user of the host (its record, on the Virtual Env. Records page when it is there). The asset tag is the next free tag of the
  * department. Each value goes into whichever field of the chosen page has the matching meaning or name; you can change anything before saving.
  */
 export default function AddToInventoryModal({ type, vm, open, onClose, onDone }) {
@@ -14,6 +14,9 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
   const [info, setInfo] = useState(null);
   const { pages } = usePages(); const targets = useMemo(() => pages.filter((p) => p.kind === 'records'), [pages]);
   const tagReq = useRef(0);
+  // Department, location and assigned user come from the record of the VM's host (the "Virtual Env. Records" page when the host is on it).
+  const hostPage = info?.host_record_page ? pages.find((p) => p.slug === info.host_record_page)?.title : null;
+  const hostNote = hostPage ? `From its host's record on ${hostPage}` : 'Same as its host';
   useEffect(() => { api.get('/dropdowns').then((r) => setDd(r.data)).catch(() => {}); }, []);
 
   /** Next free asset tag of a department, on the chosen page (nothing when the page has no tag range for it). */
@@ -36,7 +39,8 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
       const d = r.data; setInfo(d);
       form.setFieldsValue({ vm_name: d.name, hostname: d.hostname, ip_address: d.ip_address || undefined, mac_address: d.mac_address || undefined, os_type: d.os_type || undefined, os_version: d.os_version || undefined,
         server_status: d.server_status, host_name: d.host_name || undefined, host_ip: d.host_ip || undefined, cpu_count: d.cpu_count || undefined, memory_gb: d.memory_gb || undefined,
-        cluster: d.cluster || undefined, datacenter: d.datacenter || undefined, department: d.department || undefined, location: d.location || undefined });
+        cluster: d.cluster || undefined, datacenter: d.datacenter || undefined, department: d.department || undefined, location: d.location || undefined,
+        disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined });
       fillTag(page, d.department);
     }).catch((e) => message.error(errMsg(e))).finally(() => setLoading(false));
   }, [open, vm, form, targets, type, message, fillTag]);
@@ -66,8 +70,10 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
             <Form.Item name="host_ip" label="Host IP address"><Input /></Form.Item><Form.Item name="cluster" label="Cluster"><Input /></Form.Item>
             <Form.Item name="datacenter" label="Datacenter"><Input /></Form.Item><span />
             <Form.Item name="cpu_count" label="vCPU"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item><Form.Item name="memory_gb" label="Memory (GB)"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
-            <Form.Item name="department" label="Department" extra={info?.department ? 'Same as its host' : undefined}><Select allowClear showSearch options={opts('department')} onChange={(dep) => fillTag(form.getFieldValue('page'), dep)} /></Form.Item>
-            <Form.Item name="location" label="Location" extra={info?.location ? 'Same as its host' : undefined}><Select allowClear showSearch options={opts('location')} /></Form.Item>
+            <Form.Item name="disk_gb" label="Disk (GB)" extra={info && !info.disk_gb ? 'Not discovered yet: run discovery again' : undefined}><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
+            <Form.Item name="assigned_user" label="Assigned user" extra={info?.assigned_user ? hostNote : undefined}><Input /></Form.Item>
+            <Form.Item name="department" label="Department" extra={info?.department ? hostNote : undefined}><Select allowClear showSearch options={opts('department')} onChange={(dep) => fillTag(form.getFieldValue('page'), dep)} /></Form.Item>
+            <Form.Item name="location" label="Location" extra={info?.location ? hostNote : undefined}><Select allowClear showSearch options={opts('location')} /></Form.Item>
             <Form.Item name="asset_tag" label="Asset tag" extra="Next free tag of the department"><Input /></Form.Item>
           </div>
         </Form>

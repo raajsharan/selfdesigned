@@ -6,7 +6,7 @@ const groups = require('../services/ecGroupService');
 const { bad } = require('../utils/httpError');
 
 const macKey = (m) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
-const shortName = (n) => String(n || '').trim().toLowerCase().split('.')[0];
+const shortName = require('../utils/shortName');
 /** Found / not found in our records: MAC first, then IP, then host name. Returns (item) => boolean. */
 async function inventoryMatcher() {
   const { rows } = await db.query(unionSql('hostname, vm_name, ip_address, mac_address', 'is_deleted = FALSE'));
@@ -71,7 +71,7 @@ exports.softwareStatus = async (req, res) => {
   if (cfg.base_url && (cfg.has_api_key || cfg.session_active)) {
     try { agents = await svc.listComputers(); } catch (e) { error = e.message; }
   } else error = 'Endpoint Central is not configured or the session has expired';
-  const short = (n) => String(n || '').trim().toLowerCase().split('.')[0];
+  const short = require('../utils/shortName');
   const macK = (m) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
   const byName = new Map(agents.map((a) => [short(a.name), a])); const byIp = new Map(agents.filter((a) => a.ip_address).map((a) => [a.ip_address, a]));
   const byMac = new Map(agents.filter((a) => a.mac_address).map((a) => [macK(a.mac_address), a]));

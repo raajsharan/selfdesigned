@@ -98,7 +98,7 @@ async function membershipIndex() {
     `SELECT m.resource_id::text AS rid, lower(m.name) AS lname, g.group_id::text AS gid, g.name AS gname
      FROM ec_group_members m JOIN ec_custom_groups g ON g.group_id = m.group_id`);
   const byId = new Map(); const byName = new Map(); const add = (map, k, v) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
-  const short = (n) => String(n || '').toLowerCase().split('.')[0];
+  const short = require('../utils/shortName');
   for (const r of rows) { const g = { id: Number(r.gid), name: r.gname }; add(byId, r.rid, g); add(byName, short(r.lname), g); }
   return { byId, byName, short, synced: (await db.query('SELECT 1 FROM ec_custom_groups WHERE members_synced_at IS NOT NULL LIMIT 1')).rowCount > 0 };
 }
