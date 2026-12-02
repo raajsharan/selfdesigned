@@ -57,6 +57,8 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
       {!targets.length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="There is no page to add it to yet" description={<>Create a records page in the <Link to="/admin/pages">Page Designer</Link> first.</>} />}
       {vm && !(vm.mac_addresses || []).length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="No MAC address was discovered for this VM" description="If the chosen page requires one, enter it below." />}
       <Spin spinning={loading}>
+        {info && !info.host_record_page && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="The host's record was not found"
+          description={<>No record of the host ({(info.host_tried || [info.host_name]).filter(Boolean).join(' / ')}) was found on Virtual Env. Records, by name or IP address, so Department, Location and Assigned user are empty. Add the host there, or fill them in here.</>} />}
         <Form form={form} layout="vertical" requiredMark="optional">
           <Form.Item name="page" label="Add to page" rules={[{ required: true, message: 'Choose a page' }]} extra="Only fields that carry a matching meaning or name on that page (name, IP, MAC, status, OS version, host IP, ...) are filled in.">
             <Select options={targets.map((p) => ({ value: p.slug, label: p.title }))} onChange={(page) => fillTag(page, form.getFieldValue('department'))} /></Form.Item>

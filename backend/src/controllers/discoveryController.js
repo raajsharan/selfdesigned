@@ -250,24 +250,42 @@ module.exports = function buildDiscoveryController(typeKey) {
     const map = await require('./macMappingController').lookupMacs(rows.filter((r) => !r.ip_address).flatMap((r) => r.mac_addresses || []));
     const mk = require('./macMappingController').macKeyOf;
 
-    // Host IP: the host name when it is an IP; else the IP of the inventory record of that host (pages this user may open); else the server's address for a standalone host.
-    // The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page (its department, location and assigned user are used for the VM).
+    // The host a VM runs on, and its record in the inventory (pages this user may open). The record gives the host's IP address and the department, location and
+    // assigned user the VM inherits. The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page.
+    const short = require('../utils/shortName'); const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const venv = (r) => (/virtual[\s_-]*env/i.test(`${r.title} ${r.slug}`) ? 1 : 0);
-    const recs = (await db.query(`SELECT p.slug, p.title, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
-      WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND r.ip_address IS NOT NULL`)).rows.filter((r) => req.user.pages.has(pageKey(r.slug))).sort((a, b) => venv(a) - venv(b));
-    const byName = new Map(); const byShort = new Map(); const short = require('../utils/shortName');
-    for (const r of recs) for (const n of [r.hostname, r.vm_name]) if (n) { byName.set(String(n).toLowerCase(), r); byShort.set(short(n), r); }
+    const recs = (await db.query(`SELECT p.slug, p.title, p.config, r.data, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
+      WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE`)).rows.filter((r) => req.user.pages.has(pageKey(r.slug))).sort((a, b) => venv(a) - venv(b));   // the Virtual Env. ones last: they overwrite in the maps
+    const index = () => ({ name: new Map(), short: new Map(), ip: new Map(), any: new Map() });
+    const V = index(); const O = index();   // Virtual Env. Records / every other page
+    const text = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    for (const r of recs) {
+      const I = venv(r) ? V : O;
+      for (const n of [r.hostname, r.vm_name]) if (n) { I.name.set(String(n).toLowerCase(), r); I.short.set(short(n), r); }
+      if (r.ip_address) I.ip.set(r.ip_address, r);
+      // On the Virtual Env. page a field without a role still counts: any text value of the record can be the host's name or IP.
+      if (I === V) for (const val of Object.values(r.data || {})) { const t = text(val); if (t && t.length <= 255) { if (!I.any.has(t)) I.any.set(t, r); const sn = short(t); if (!I.any.has(sn)) I.any.set(sn, r); } }
+    }
+    // A field of the record's page that holds a value of this kind: by its role when it has one, else by its name ("Department", "Location", "Assigned User" ...).
+    const WORDS = { department: /^(department|dept|team)$/, location: /^(location|site|datacenter|dc)$/, owner: /^(assigneduser|assignedto|assigned|assetowner|owner|user|username|contact)$/ };
+    const ROLE_COL = { department: 'department', location: 'location', owner: 'asset_owner' };
+    const detail = (r, kind) => {
+      if (r[ROLE_COL[kind]]) return r[ROLE_COL[kind]];
+      const f = (r.config.fields || []).find((x) => x.role === (kind === 'owner' ? 'owner' : kind) || (!x.role && x.type !== 'password' && WORDS[kind].test(norm(x.label))) || (!x.role && WORDS[kind].test(norm(x.key))));
+      const v = f && r.data ? r.data[f.key] : null;
+      return v === undefined || v === null || v === '' ? null : String(v);
+    };
     const servers = new Map((await db.query(`SELECT id, host${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
     const nodes = typeKey === 'proxmox' ? new Map((await db.query(`SELECT server_id, COUNT(DISTINCT host)::int n FROM (${T.view}) t GROUP BY server_id`)).rows.map((r) => [r.server_id, r.n])) : null;
-    const hostInfo = (v) => {   // { ip, department, location } of the host the VM runs on
-      const h = v.host; if (!h) return { ip: null };
-      const r = byName.get(String(h).toLowerCase()) || byShort.get(short(h)) || [...byName.values()].find((x) => x.ip_address === h) || null;
-      const dep = r ? { department: r.department, location: r.location, owner: r.asset_owner, record_page: r.slug } : {};
-      if (IPV4.test(h)) return { ip: h, ...dep };
-      if (r) return { ip: r.ip_address, ...dep };
+    const hostInfo = (v) => {   // { ip, department, location, owner, record_page, tried } of the host the VM runs on
+      const h = v.host; if (!h) return { ip: null, tried: [] };
       const s = servers.get(v.server_id);
-      if (s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1))) return { ip: s.host };
-      return { ip: null };
+      const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1)) ? s.host : null;   // such a server IS the host
+      const keys = [...new Set([String(h).toLowerCase(), short(h), ...(standalone ? [String(standalone).toLowerCase()] : [])])];
+      const find = (I) => { for (const k of keys) { const r = I.name.get(k) || I.short.get(k) || I.ip.get(k) || I.any.get(k); if (r) return r; } return null; };
+      const r = find(V) || find(O);
+      const ip = IPV4.test(h) ? h : r && r.ip_address ? r.ip_address : standalone || null;
+      return { ip, tried: [h, ...(standalone && standalone !== h ? [standalone] : [])], ...(r ? { department: detail(r, 'department'), location: detail(r, 'location'), owner: detail(r, 'owner'), record_page: r.slug } : {}) };
     };
     const idx = await loadInventoryIndex();
     const out = rows.map((v) => {
@@ -278,7 +296,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       const hi = hostInfo(v);
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null,
         ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
-        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name };
+        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name };
     });
     return { rows: out, total };
   };
@@ -320,7 +338,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
-      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page,
+      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried,
     });
   };
 
