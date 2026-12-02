@@ -41,6 +41,7 @@ export const NAV = [
     { key: 'admin-dropdowns', label: 'Dropdown Master', path: '/admin/dropdowns', icon: UnorderedListOutlined },
     { key: 'admin-tag-ranges', label: 'Department Tag Ranges', path: '/admin/tag-ranges', icon: NumberOutlined },
     { key: 'admin-server-models', label: 'Server Models', path: '/admin/server-models', icon: ClusterOutlined },
+    { key: 'admin-add-fields', label: 'Add-to-Inventory Fields', path: '/admin/add-fields', icon: FormOutlined },
     { key: 'admin-compliance', label: 'Compliance Config', path: '/admin/compliance', icon: SettingOutlined },
     { key: 'admin-migration-config', label: 'Migration Config', path: '/admin/migration-config', icon: SwapOutlined },
     { key: 'admin-teams', label: 'Teams Notifications', path: '/admin/teams', icon: BellOutlined },

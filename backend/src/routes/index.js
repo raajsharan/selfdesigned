@@ -83,6 +83,13 @@ api.post('/server-models', auth, requirePageAccess('admin-server-models'), ...sm
 api.put('/server-models/:id', auth, requirePageAccess('admin-server-models'), intId, ...smRules, validate, h(serverModels.update));
 api.delete('/server-models/:id', auth, requirePageAccess('admin-server-models'), intId, validate, h(serverModels.remove));
 
+// The fields of the discovery "Add to inventory" dialog (the dialog itself reads them through the discovery routes).
+const addFields = require('../controllers/addFieldsController');
+api.get('/add-fields', auth, requirePageAccess('admin-add-fields'), h(addFields.get));
+api.put('/add-fields', auth, requirePageAccess('admin-add-fields'), body('fields').isArray({ min: 1, max: 100 }), body('fields.*.key').isString().isLength({ max: 40 }), body('fields.*.label').optional({ nullable: true }).isString().isLength({ max: 200 }),
+  body('fields.*.enabled').optional().isBoolean(), body('fields.*.required').optional().isBoolean(), validate, h(addFields.put));
+api.delete('/add-fields', auth, requirePageAccess('admin-add-fields'), h(addFields.reset));
+
 api.put('/branding', auth, requirePageAccess('admin-branding'), body('app_name').optional().isString().isLength({ max: 64 }), validate, h(lookups.putBranding));
 api.get('/teams-notification', auth, requirePageAccess('admin-teams'), h(lookups.getTeams));
 api.put('/teams-notification', auth, requirePageAccess('admin-teams'), body('enabled').optional().isBoolean(), body('webhook_url').optional().isString().isLength({ max: 2000 }), validate, h(lookups.putTeams));

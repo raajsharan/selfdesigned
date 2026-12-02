@@ -4,11 +4,12 @@ const { encrypt } = require('../utils/crypto');
 const { sendCsv } = require('../utils/csv');
 const { bad, notFound, conflict, forbidden } = require('../utils/httpError');
 const { pageKey } = require('../config/pages');
-const { getPageBySlug, roleKeys } = require('../services/pageService');
+const { getPageBySlug } = require('../services/pageService');
 const { createFromData } = require('./recordController');
 const { audit } = require('../services/auditService');
 const teams = require('../services/teamsNotificationService');
 const { loadInventoryIndex, classify, redact, macKey } = require('../services/reconcileService');
+const addFields = require('../services/addFieldsService');
 
 const MISSING = "(v.last_seen < COALESCE(s.last_discovery_at, now()) - interval '1 minute')";
 const TYPES = {
@@ -296,7 +297,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       const hi = hostInfo(v);
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null,
         ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
-        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name };
+        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
     return { rows: out, total };
   };
@@ -325,6 +326,11 @@ module.exports = function buildDiscoveryController(typeKey) {
   };
 
   const cleanOs = (s) => String(s || '').replace(/^microsoft\s+/i, '').replace(/\s*\((32|64)-bit\)/i, '').replace(/\s+/g, ' ').trim();
+  /** VMware says POWERED_ON / POWERED_OFF / SUSPENDED, Proxmox running / stopped / paused: one wording for the inventory. */
+  const powerLabel = (s) => {
+    const t = String(s || '').toLowerCase().replace(/[_\s-]+/g, '');
+    return /suspend|paused/.test(t) ? 'Suspended' : /^(powered)?off$|stopped|shutdown/.test(t) ? 'Powered Off' : /^(powered)?on$|running/.test(t) ? 'Powered On' : (s || null);
+  };
   /** Everything about a discovered VM that the "Add to inventory" form can be filled with. */
   const inventoryDefaults = async (req, res) => {
     const { rows } = await filledRows(req, { vm_id: req.params.id }, 1, 0);
@@ -339,6 +345,8 @@ module.exports = function buildDiscoveryController(typeKey) {
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
       cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried,
+      power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
+      fields: await addFields.forDialog(),   // the fields the dialog shows, in order (Administration > Add-to-Inventory Fields)
     });
   };
 
@@ -351,7 +359,6 @@ module.exports = function buildDiscoveryController(typeKey) {
     const page = await getPageBySlug(o.page);
     if (page.kind !== 'records') throw bad('Choose a records page, not a view');
     if (!req.user.pages.has(pageKey(page.slug))) throw forbidden('You do not have access to that page');
-    const rk = roleKeys(page);
     const mac = o.mac_address || (v.mac_addresses || [])[0];
     const idx = await loadInventoryIndex();
     const hit = classify({ name: v.name, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
@@ -359,37 +366,35 @@ module.exports = function buildDiscoveryController(typeKey) {
       const seen = redact(hit, req.user);
       throw conflict(seen.asset.restricted ? 'Already in inventory (on a page you cannot open)' : `Already in inventory (${hit.asset.source} #${hit.asset.id}, matched by ${hit.matched_by})`);
     }
-    // Fill whichever fields this page has, found by role. Roles the page does not define are simply skipped.
-    const values = { name: o.vm_name || v.name, hostname: o.hostname || v.guest_hostname || v.name, ip: o.ip_address || v.ip_address, mac, os: o.os_type || guessOsType(v.os) || v.os,
-      status: o.server_status || (v.is_off ? 'Inactive' : 'Active'), department: o.department, location: o.location, asset_tag: o.asset_tag, owner: o.assigned_user };
-    const data = {};
-    for (const [role, val] of Object.entries(values)) if (rk[role] && val) data[rk[role]] = val;
-    // Details without a role (OS version, host, host IP, CPU, memory...) go into the page's field with a matching name, when it has one.
-    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const usable = (page.config.fields || []).filter((f) => !f.role && !['password', 'boolean', 'date', 'hostname_suggest'].includes(f.type));
-    const named = (re) => usable.find((f) => re.test(norm(f.label)) || re.test(norm(f.key)));
+    // Only the fields kept in the dialog (Administration > Add-to-Inventory Fields) are pushed. Each goes into the page's field that carries its role (Name, IP address,
+    // Department ...) or, for the others (OS version, host, CPU, power state ...), the page's field with a matching name. A page without such a field simply skips it.
+    const cfg = (await addFields.effective()).filter((f) => f.enabled);
+    const values = {
+      vm_name: o.vm_name || v.name, hostname: o.hostname || v.guest_hostname || v.name, ip_address: o.ip_address || v.ip_address, mac_address: mac,
+      os_type: o.os_type || guessOsType(v.os) || v.os, server_status: o.server_status || (v.is_off ? 'Inactive' : 'Active'), power_state: o.power_state || powerLabel(v.state),
+      department: o.department, location: o.location, asset_tag: o.asset_tag, assigned_user: o.assigned_user,
+      os_version: o.os_version, host_name: o.host_name, host_ip: IPV4.test(String(o.host_ip || '')) ? o.host_ip : null, cpu_count: o.cpu_count, memory_gb: o.memory_gb, disk_gb: o.disk_gb,
+      cluster: o.cluster, datacenter: o.datacenter, vm_folder: o.vm_folder ?? v.folder, discovery_server: o.discovery_server ?? v.server_name, vm_id: o.vm_id ?? v.ref,
+    };
+    const blank = (x) => x === undefined || x === null || String(x).trim() === '';
+    for (const f of cfg) if (f.required && blank(values[f.key])) throw bad(`${f.label} is required`);
     // Sizes go in the unit the field's name asks for: "RAM (GB)", "Total Disks (TB)", "Memory (MB)". GB when it does not say.
     const sized = (gb, f) => {
-      const n = Number(gb); if (!f || gb === undefined || gb === null || gb === '' || !Number.isFinite(n)) return gb;
+      const n = Number(gb); if (!Number.isFinite(n)) return gb;
       const unit = (`${f.label} ${f.key}`.match(/(?:^|[\s_(\[])(tb|gb|mb)(?:$|[\s_)\]])/i) || [])[1];
       return /^tb$/i.test(unit || '') ? Math.round((n / 1024) * 100) / 100 : /^mb$/i.test(unit || '') ? Math.round(n * 1024) : n;
     };
-    const ramF = named(/^(ram|memory|ramgb|ramtb|rammb|memorygb|memorymb|vmemory|totalram|totalmemory)$/);
-    const diskF = named(/^(disk|disks|diskgb|disktb|diskmb|disksize|disksizegb|totaldisk|totaldisks|totaldiskgb|totaldisktb|totaldiskstb|totaldisksgb|storage|storagegb|storagetb|totalstorage)$/);
-    const extra = [
-      [sized(o.memory_gb, ramF), ramF], [sized(o.disk_gb, diskF), diskF],
-      [o.os_version, named(/^(os|operatingsystem)version$|^osver(sion)?$/)],
-      [IPV4.test(String(o.host_ip || '')) ? o.host_ip : null, named(/^(host|hosted|esxi|hypervisor|parent|vmhost)(ed)?(server)?ip(address)?$|^ipof(the)?(esxi)?host$|^hostipaddress$/)],
-      [o.host_name, named(/^(host|hostedon|esxihost|hypervisor|parenthost|hostserver|vmhost|hostmachine)$/)],
-      [o.cpu_count, named(/^(vcpu|vcpus|cpu|cpus|cpucount|numcpu|numberofcpu|cpucores|cores)$/)],
-      [o.cluster, named(/^cluster$/)], [o.datacenter, named(/^datacenter$/)],
-    ];
-    for (const [val, f] of extra) if (f && val !== undefined && val !== null && val !== '' && data[f.key] === undefined) data[f.key] = val;
+    const data = {};
+    for (const def of cfg) {
+      const val = values[def.key]; if (blank(val)) continue;
+      const f = addFields.targetField(page, def);
+      if (f && data[f.key] === undefined) data[f.key] = def.sized ? sized(val, f) : val;
+    }
     if (!Object.keys(data).length) throw bad('That page has no fields with a recognised role (name, IP, MAC, ...) to fill in. Assign roles to fields in the page designer.');
     const row = await createFromData(page, data, req.user);
-    audit(req, 'create', `page:${page.slug}`, row.id, { name: values.name, from: typeKey });
-    teams.notify('asset_created', { title: `New record: ${values.name}`, status: 'good',
-      facts: [['Page', page.title], ['Source', `${typeKey} discovery`], ['IP', values.ip], ['MAC', values.mac], ['By', req.user.email]] });
+    audit(req, 'create', `page:${page.slug}`, row.id, { name: values.vm_name, from: typeKey });
+    teams.notify('asset_created', { title: `New record: ${values.vm_name}`, status: 'good',
+      facts: [['Page', page.title], ['Source', `${typeKey} discovery`], ['IP', values.ip_address], ['MAC', values.mac_address], ['By', req.user.email]] });
     res.status(201).json({ ok: true, id: row.id, page: page.slug });
   };
 

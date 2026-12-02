@@ -6,8 +6,8 @@ import { usePages } from '../context/PagesContext';
 
 /**
  * Push a discovered VM into a records page. Everything is filled in from the VM and its host: name, IP (discovered or from the MAC mapping), MAC,
- * OS and OS version, status, host and host IP, CPU, memory, disk, and the department, location and assigned user of the host (its record, on the Virtual Env. Records page when it is there). The asset tag is the next free tag of the
- * department. Each value goes into whichever field of the chosen page has the matching meaning or name; you can change anything before saving.
+ * OS and OS version, status, power state, host and host IP, CPU, memory, disk, and the department, location and assigned user of the host (its record, on the Virtual Env. Records page when it is there). The asset tag is the next free tag of the
+ * department. Which of these the dialog shows, in which order, is set in Administration > Add-to-Inventory Fields. Each value goes into whichever field of the chosen page has the matching meaning or name; you can change anything before saving.
  */
 export default function AddToInventoryModal({ type, vm, open, onClose, onDone }) {
   const { message } = App.useApp(); const [form] = Form.useForm(); const [dd, setDd] = useState({}); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(false);
@@ -38,15 +38,35 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
     api.get(`/${type}/vms/${vm.id}/inventory-defaults`).then((r) => {
       const d = r.data; setInfo(d);
       form.setFieldsValue({ vm_name: d.name, hostname: d.hostname, ip_address: d.ip_address || undefined, mac_address: d.mac_address || undefined, os_type: d.os_type || undefined, os_version: d.os_version || undefined,
-        server_status: d.server_status, host_name: d.host_name || undefined, host_ip: d.host_ip || undefined, cpu_count: d.cpu_count || undefined, memory_gb: d.memory_gb || undefined,
+        server_status: d.server_status, power_state: d.power_state || undefined, host_name: d.host_name || undefined, host_ip: d.host_ip || undefined, cpu_count: d.cpu_count || undefined, memory_gb: d.memory_gb || undefined,
         cluster: d.cluster || undefined, datacenter: d.datacenter || undefined, department: d.department || undefined, location: d.location || undefined,
-        disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined });
+        disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined, vm_folder: d.vm_folder || undefined, discovery_server: d.discovery_server || undefined, vm_id: d.vm_id || undefined });
       fillTag(page, d.department);
     }).catch((e) => message.error(errMsg(e))).finally(() => setLoading(false));
   }, [open, vm, form, targets, type, message, fillTag]);
 
   const opts = (k) => (dd[k] || []).map((v) => ({ value: v, label: v }));
   const osVersions = useMemo(() => { const t = form.getFieldValue('os_type'); const parents = dd.$parents?.os_version || {}; const all = dd.os_version || []; const mine = all.filter((v) => !parents[v] || !t || String(parents[v]).toLowerCase() === String(t).toLowerCase()); return (mine.length ? mine : all).map((v) => ({ value: v })); }, [dd, form, open, info]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // One field of the dialog, as configured in Administration > Add-to-Inventory Fields.
+  const control = (f) => {
+    if (f.input === 'number') return <InputNumber min={0} style={{ width: '100%' }} />;
+    if (f.input === 'combo') return <AutoComplete allowClear options={osVersions} filterOption={(i, o) => String(o.value).toLowerCase().includes(String(i).toLowerCase())} />;
+    if (f.input === 'select') {
+      const options = f.choices ? f.choices.map((v) => ({ value: v, label: v })) : opts(f.options);
+      const onChange = f.key === 'os_type' ? () => form.setFieldValue('os_version', undefined) : f.key === 'department' ? (dep) => fillTag(form.getFieldValue('page'), dep) : undefined;
+      return <Select allowClear showSearch options={options} onChange={onChange} />;
+    }
+    return <Input />;
+  };
+  const labelOf = (f) => (f.key === 'ip_address' ? <span>{f.label} {info?.ip_source === 'mac_mapping' && <Tag color="blue" style={{ marginLeft: 4 }}>from MAC mapping</Tag>}</span> : f.label);
+  const extraOf = (f) => {
+    if (f.key === 'disk_gb') return info && !info.disk_gb ? 'Not discovered yet: run discovery again' : undefined;
+    if (['assigned_user', 'department', 'location'].includes(f.key)) return info?.[f.key] ? hostNote : undefined;
+    if (f.key === 'asset_tag') return 'Next free tag of the department';
+    return undefined;
+  };
+
   const submit = async () => {
     const v = await form.validateFields(); setBusy(true);
     try { await api.post(`/${type}/vms/${vm.id}/add-to-inventory`, v); message.success('Added'); onDone(); } catch (e) { message.error(errMsg(e)); } finally { setBusy(false); }
@@ -63,20 +83,9 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
           <Form.Item name="page" label="Add to page" rules={[{ required: true, message: 'Choose a page' }]} extra="Only fields that carry a matching meaning or name on that page (name, IP, MAC, status, OS version, host IP, ...) are filled in.">
             <Select options={targets.map((p) => ({ value: p.slug, label: p.title }))} onChange={(page) => fillTag(page, form.getFieldValue('department'))} /></Form.Item>
           <div style={row}>
-            <Form.Item name="vm_name" label="Name"><Input /></Form.Item><Form.Item name="hostname" label="Hostname"><Input /></Form.Item>
-            <Form.Item name="ip_address" label={<span>IP address {info?.ip_source === 'mac_mapping' && <Tag color="blue" style={{ marginLeft: 4 }}>from MAC mapping</Tag>}</span>}><Input /></Form.Item>
-            <Form.Item name="mac_address" label="MAC address"><Input /></Form.Item>
-            <Form.Item name="os_type" label="Operating system"><Select allowClear options={opts('os_type')} onChange={() => form.setFieldValue('os_version', undefined)} /></Form.Item>
-            <Form.Item name="os_version" label="OS version"><AutoComplete allowClear options={osVersions} filterOption={(i, o) => String(o.value).toLowerCase().includes(String(i).toLowerCase())} /></Form.Item>
-            <Form.Item name="server_status" label="Status"><Select allowClear options={opts('server_status')} /></Form.Item><Form.Item name="host_name" label="Host (ESXi / node)"><Input /></Form.Item>
-            <Form.Item name="host_ip" label="Host IP address"><Input /></Form.Item><Form.Item name="cluster" label="Cluster"><Input /></Form.Item>
-            <Form.Item name="datacenter" label="Datacenter"><Input /></Form.Item><span />
-            <Form.Item name="cpu_count" label="vCPU"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item><Form.Item name="memory_gb" label="Memory (GB)"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
-            <Form.Item name="disk_gb" label="Disk (GB)" extra={info && !info.disk_gb ? 'Not discovered yet: run discovery again' : undefined}><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
-            <Form.Item name="assigned_user" label="Assigned user" extra={info?.assigned_user ? hostNote : undefined}><Input /></Form.Item>
-            <Form.Item name="department" label="Department" extra={info?.department ? hostNote : undefined}><Select allowClear showSearch options={opts('department')} onChange={(dep) => fillTag(form.getFieldValue('page'), dep)} /></Form.Item>
-            <Form.Item name="location" label="Location" extra={info?.location ? hostNote : undefined}><Select allowClear showSearch options={opts('location')} /></Form.Item>
-            <Form.Item name="asset_tag" label="Asset tag" extra="Next free tag of the department"><Input /></Form.Item>
+            {(info?.fields || []).map((f) => (
+              <Form.Item key={f.key} name={f.key} label={labelOf(f)} extra={extraOf(f)} rules={f.required ? [{ required: true, message: `${f.label} is required` }] : undefined}>{control(f)}</Form.Item>
+            ))}
           </div>
         </Form>
       </Spin>
