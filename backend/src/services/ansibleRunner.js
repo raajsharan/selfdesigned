@@ -28,8 +28,9 @@ function linuxDir(d) {
 function serverFile(p, ext, label) {
   const v = String(p || '').trim();
   if (!path.isAbsolute(v) || v.split(/[\\/]/).includes('..') || (ext && !ext.test(v))) throw bad(`${label} must be an absolute path to a file on the server${ext ? ` ending ${ext.source.replace(/[\\$]/g, '')}` : ''}`);
-  let st; try { st = fs.statSync(v); } catch { throw bad(`${label} was not found on the server at ${v}`); }
-  if (!st.isFile()) throw bad(`${label} is not a file: ${v}`);
+  // The message ends up on the status pages that every user of the page can open: the file name, not the folder it is kept in.
+  let st; try { st = fs.statSync(v); } catch { throw bad(`${label} was not found on the server (${path.basename(v)}). Upload it again in Install settings.`); }
+  if (!st.isFile()) throw bad(`${label} is not a file (${path.basename(v)})`);
   return v;
 }
 function httpsUrl(u, label) {
@@ -39,7 +40,11 @@ function httpsUrl(u, label) {
 
 /** Classify Ansible's failure text so the page can say "Login failed" rather than a raw error. */
 function failure(text) {
-  const msg = (text || 'Ansible failed').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const flat = (text || 'Ansible failed').replace(/\s+/g, ' ').trim();
+  // A playbook message that starts "AGENT_ERROR:" is shown as written (the playbook keeps it short): its wording (an HTTP code, "denied") must not be mistaken for a bad SSH login.
+  const own = flat.match(/^AGENT_ERROR:\s*(.+)$/);
+  if (own) return { kind: 'failed', msg: own[1].slice(0, 300) };
+  const msg = flat.slice(0, 300);
   if (/permission denied|authentication (failed|failure)|auth(entication)? error|invalid credentials|unauthorized|access is denied|logon failure|401|incorrect password|sudo: .*password|missing sudo password/i.test(msg)) return { kind: 'login_failed', msg };
   if (/unreachable|timed out|no route|connection (refused|reset|closed)|name or service not known|could not resolve/i.test(msg)) return { kind: 'unreachable', msg };
   return { kind: 'failed', msg };
@@ -85,4 +90,4 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [] }) {
   finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
-module.exports = { runPlaybook, windowsDir, linuxDir, serverFile, httpsUrl };
+module.exports = { runPlaybook, windowsDir, linuxDir, serverFile, httpsUrl, failure };

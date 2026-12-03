@@ -33,11 +33,16 @@ export default function AgentStatusPage({ title, sub, base, csvName, states, cov
   const [rows, setRows] = useState([]); const [notice, setNotice] = useState(null); const [loading, setLoading] = useState(false);
   const [q, setQ] = useState(''); const [state, setState] = useState(); const [loc, setLoc] = useState('all');
   const [sel, setSel] = useState(() => new Set()); const [open, setOpen] = useState({}); const [showAll, setShowAll] = useState({});
-  const [job, setJob] = useState(null); const [cfgOpen, setCfgOpen] = useState(false);
+  const [job, setJob] = useState(null); const [cfgOpen, setCfgOpen] = useState(false); const [naCount, setNaCount] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
-    try { const d = (await api.get(base)).data; const n = normalize ? normalize(d) : { rows: d, notice: null }; setRows(n.rows); setNotice(n.notice); }
+    try {
+      const d = (await api.get(base)).data; const n = normalize ? normalize(d) : { rows: d, notice: null };
+      // Agents go on Windows and Linux servers only: VMware ESXi / Proxmox VE hosts come back "not_applicable" and are left out of the list and every figure.
+      const kept = n.rows.filter((r) => r.agent_state !== 'not_applicable');
+      setRows(kept); setNaCount(n.rows.length - kept.length); setNotice(n.notice);
+    }
     catch (e) { message.error(errMsg(e)); } finally { setLoading(false); }
   }, [base, normalize, message]);
   useEffect(() => { load(); }, [load]);
@@ -83,6 +88,8 @@ export default function AgentStatusPage({ title, sub, base, csvName, states, cov
           {isAdmin && <Button type="primary" icon={<PlayCircleOutlined />} disabled={!chosen.length} onClick={() => startJob(chosen, false)}>Install / verify selected ({chosen.length})</Button>}
         </>} />
       {notice && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={notice.message} description={notice.description} />}
+      {naCount > 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`${naCount} VMware ESXi / Proxmox VE asset${naCount === 1 ? ' is' : 's are'} not applicable`}
+        description="The agent is installed on Windows and Linux servers only, so these are left out of the list and the coverage figures." />}
 
       <div className="nx-summary">
         <div className="nx-cell"><div className="nx-k">Coverage</div><div className="nx-big">{pct(present, total)}%</div>

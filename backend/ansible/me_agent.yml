@@ -36,11 +36,11 @@
           ansible.builtin.copy:
             src: "{{ item }}"
             dest: "{{ me_linux_dest_dir }}/{{ item | basename }}"
-            mode: "{{ '0755' if item is match('.*[.]bin$') else '0644' }}"
+            mode: "{{ '0755' if item is match('.*[.]bin$', ignorecase=true) else '0644' }}"
           loop: "{{ me_linux_files }}"
         - name: Run the installer from the destination folder
           ansible.builtin.command:
-            cmd: "{{ me_linux_dest_dir }}/{{ me_linux_files | select('match', '.*[.]bin$') | first | basename }} {{ me_linux_install_args }}"
+            cmd: "{{ me_linux_dest_dir }}/{{ me_linux_files | select('match', '.*[.]bin$', ignorecase=true) | first | basename }} {{ me_linux_install_args }}"
             chdir: "{{ me_linux_dest_dir }}"
           changed_when: true
 

@@ -1,12 +1,15 @@
 # Nessus Agent deployment for one asset. Driven by backend/src/services/nessusAnsibleService.js, which writes the
-# inventory (a single host named "target") and the extra-vars file (connection details, package URLs, linking key).
+# inventory (a single host named "target") and the extra-vars file (connection details, linking key, groups, setup file).
 #
 #   nessus_mode = verify   only reports whether the agent is present and its version
 #   nessus_mode = install  installs and links the agent when it is missing, then verifies.
-#                          Linux downloads the package; Windows copies the MSI from a shared path on this (Linux) server
-#                          into a destination folder it creates on the box, then installs from there.
+#                          Linux:   runs Tenable's one-line install command on the box (curl is installed first when missing).
+#                                   It downloads the agent, installs it, and links it to Tenable with the linking key and group.
+#                          Windows: copies the setup file (.msi or .exe) uploaded in Install settings from this (Linux) server into a
+#                                   destination folder it creates on the box, installs it from there, then links the agent.
 #
 # The last task prints one line, "NESSUS_RESULT|<present|missing>|<version>", which the backend reads.
+# A failure that the backend should show as written starts its message with "AGENT_ERROR:".
 
 - name: Nessus Agent on Linux
   hosts: linux
@@ -14,7 +17,6 @@
   become: true
   vars:
     nessus_cli: /opt/nessus_agent/sbin/nessuscli
-    pkg_path: /tmp/nessus_agent_package
   tasks:
     - name: Look for an installed agent
       ansible.builtin.command: "{{ nessus_cli }} -v"
@@ -22,38 +24,69 @@
       changed_when: false
       failed_when: false
 
-    - name: Install and link the agent
+    - name: Install the agent
       when: nessus_mode == 'install' and agent_before.rc != 0
       block:
-        - name: Download the package
-          ansible.builtin.get_url:
-            url: "{{ nessus_linux_package_url }}"
-            dest: "{{ pkg_path }}"
-            mode: "0600"
-        - name: Install the .deb package
+        - name: Look for curl
+          ansible.builtin.shell: command -v curl
+          args:
+            executable: /bin/sh
+          register: curl_before
+          changed_when: false
+          failed_when: false
+
+        - name: Install curl (Debian and Ubuntu)
           ansible.builtin.apt:
-            deb: "{{ pkg_path }}"
-          when: ansible_os_family == 'Debian'
-        - name: Install the .rpm package
-          ansible.builtin.dnf:
-            name: "{{ pkg_path }}"
+            name: curl
             state: present
-            disable_gpg_check: true
-          when: ansible_os_family != 'Debian'
-        - name: Link the agent to the manager
-          ansible.builtin.command:
-            argv: "{{ [nessus_cli, 'agent', 'link', '--key=' ~ nessus_linking_key, '--host=' ~ nessus_manager_host, '--port=' ~ nessus_manager_port] + (['--groups=' ~ nessus_groups] if nessus_groups else []) }}"
+            update_cache: true
+            cache_valid_time: 3600
+          register: curl_apt
+          failed_when: false
+          when: curl_before.rc != 0 and ansible_os_family == 'Debian'
+
+        - name: Install curl (Red Hat, SUSE and the rest)
+          ansible.builtin.package:
+            name: curl
+            state: present
+          register: curl_pkg
+          failed_when: false
+          when: curl_before.rc != 0 and ansible_os_family != 'Debian'
+
+        - name: Check that curl is there now
+          ansible.builtin.shell: command -v curl
+          args:
+            executable: /bin/sh
+          register: curl_after
+          changed_when: false
+          failed_when: false
+          when: curl_before.rc != 0
+
+        - name: Stop when curl could not be installed
+          ansible.builtin.fail:
+            msg: "AGENT_ERROR: curl is not installed on this host and could not be installed ({{ ((curl_apt.msg | default('')) ~ (curl_pkg.msg | default(''))) | string | truncate(160, true) }}). Install curl on it, then retry."
+          when: curl_before.rc != 0 and curl_after.rc != 0
+
+        # Tenable's own command: it needs root (this play becomes root) and bash ($HOSTNAME).
+        # The linking key goes to curl on its standard input (-K -), the way "-H 'X-Key: ...'" would, but never in the command line or an
+        # environment variable: Ansible would put those in sudo's log and in `ps` on the box for the whole install. The task is no_log for the same reason.
+        - name: Run Tenable's install command
+          ansible.builtin.shell: |
+            set -o pipefail
+            curl -fsS -K - "https://sensor.cloud.tenable.com/install/agent?name=${HOSTNAME}&groups={{ nessus_groups_url }}" | bash
+          args:
+            executable: /bin/bash
+            stdin: 'header = "X-Key: {{ nessus_linking_key }}"'
+          register: tenable
+          changed_when: true
+          failed_when: false
           no_log: true
-        - name: Enable and start the agent service
-          ansible.builtin.systemd:
-            name: nessusagent
-            enabled: true
-            state: started
-      always:
-        - name: Remove the downloaded package
-          ansible.builtin.file:
-            path: "{{ pkg_path }}"
-            state: absent
+
+        # The end of the output is what says why it failed, so the message keeps the last 200 characters (the backend shows at most 300).
+        - name: Stop when Tenable's command failed
+          ansible.builtin.fail:
+            msg: "AGENT_ERROR: Tenable's install command failed (exit code {{ tenable.rc | default('unknown') }}): {{ (((tenable.msg | default('')) ~ ' ' ~ (tenable.stderr | default('')) ~ ' ' ~ (tenable.stdout | default(''))) | trim)[-200:] }}"
+          when: (tenable.rc | default(1)) != 0
 
     - name: Check the agent again
       ansible.builtin.command: "{{ nessus_cli }} -v"
@@ -71,7 +104,7 @@
   gather_facts: false
   vars:
     nessus_cli: 'C:\Program Files\Tenable\Nessus Agent\nessuscli.exe'
-    msi_path: "{{ nessus_windows_dest_dir }}\\{{ nessus_windows_msi_src | basename }}"
+    setup_path: "{{ nessus_windows_dest_dir }}\\{{ nessus_windows_setup_src | basename }}"
   tasks:
     - name: Look for an installed agent
       ansible.windows.win_stat:
@@ -85,17 +118,17 @@
           ansible.windows.win_file:
             path: "{{ nessus_windows_dest_dir }}"
             state: directory
-        - name: Copy the MSI from the shared path on the Linux server
+        - name: Copy the setup file from the Linux server
           ansible.windows.win_copy:
-            src: "{{ nessus_windows_msi_src }}"
-            dest: "{{ msi_path }}"
-        - name: Install the MSI from the destination folder
+            src: "{{ nessus_windows_setup_src }}"
+            dest: "{{ setup_path }}"
+        - name: Install the setup file from the destination folder
           ansible.windows.win_package:
-            path: "{{ msi_path }}"
-            arguments: /qn /norestart
+            path: "{{ setup_path }}"
+            arguments: "{{ nessus_windows_installer_args }}"
             creates_path: "{{ nessus_cli }}"
             state: present
-        - name: Link the agent to the manager
+        - name: Link the agent
           ansible.windows.win_command:
             argv: "{{ [nessus_cli, 'agent', 'link', '--key=' ~ nessus_linking_key, '--host=' ~ nessus_manager_host, '--port=' ~ nessus_manager_port] + (['--groups=' ~ nessus_groups] if nessus_groups else []) }}"
           no_log: true

@@ -22,10 +22,14 @@ function profileFor(cfg, location) {
 }
 /** Why this asset cannot be installed (no setup file for its location and OS), or null. Cheap: no file access. */
 function installBlock(cfg, t) {
+  // The setup files belong to a location: an asset without one is not installed (it can still be verified).
+  if (t.no_location) return 'This asset has no Location, so there are no ME setup files for it. Set its Location on the record, then try again.';
   const p = profileFor(cfg, t.location);
-  if (t.os === 'windows') return p && p.windows_file ? null : `No Windows setup file is set for ${t.location}.`;
+  if (t.os === 'windows') return p && p.windows_file ? null : `No Windows setup file is set for ${t.location}. Upload it in Install settings.`;
+  // Linux needs both files: the installer and the serverinfo.json that tells it which server to register with.
   const files = (p && p.linux_files) || [];
-  return files.some((f) => /\.bin$/i.test(f)) ? null : `No Linux setup files (.bin and serverinfo.json) are set for ${t.location}.`;
+  const missing = [files.some((f) => /\.bin$/i.test(f)) ? null : 'UEMS_LinuxAgent.bin', files.some((f) => /\.json$/i.test(f)) ? null : 'serverinfo.json'].filter(Boolean);
+  return missing.length ? `The Linux setup for ${t.location} is missing ${missing.join(' and ')}. Upload ${missing.length > 1 ? 'both' : 'it'} in Install settings.` : null;
 }
 
 /** Validated playbook variables. `mode` is 'verify' or 'install'; verify needs none of the file settings. */
@@ -59,4 +63,4 @@ async function runAsset(t, password, cfg, mode) {
   return { ...r, detail };
 }
 
-module.exports = { runAsset, installBlock, profileFor, stateText };
+module.exports = { runAsset, installBlock, profileFor, stateText, deployVars };

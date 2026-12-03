@@ -88,6 +88,8 @@ export default function InstallWizard({ base, agentName = 'agent', job, onClose,
                   ? <span className="nw-skip"><span className="nx-pill warn"><ExclamationCircleFilled style={{ fontSize: 11 }} />No installer set</span><span className="nw-dim small">{t.install_block}</span></span>
                   : t.can_run
                   ? <span className="nw-login"><KeyOutlined /> <code>{t.username}</code> · password saved</span>
+                  : t.reason === 'not_applicable'
+                  ? <span className="nw-skip"><span className="nx-pill idle"><MinusCircleOutlined />Not applicable</span><span className="nw-dim small">Windows and Linux servers only</span></span>
                   : <span className="nw-skip"><span className="nx-pill warn"><ExclamationCircleFilled style={{ fontSize: 11 }} />{t.reason === 'no_username' ? 'No username saved' : 'No password saved'}</span>
                     <Link to={recordLink(t)} target="_blank">Open record <ExportOutlined /></Link></span>}
               </div>))}

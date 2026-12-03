@@ -5,7 +5,11 @@ const { audit } = require('../services/auditService');
 const { runAsset, installBlock, stateText } = require('../services/meAnsibleService');
 const { windowsDir, linuxDir } = require('../services/ansibleRunner');
 const agentJobs = require('../services/agentJobs');
+const inst = require('../services/meInstallerService');
 const { bad } = require('../utils/httpError');
+const crypto = require('crypto');
+const fs = require('fs');
+const multer = require('multer');
 
 // `locations`: { "<Location>": { linux_files: [absolute paths on this server], windows_file: absolute path } }
 const DEFAULTS = {
@@ -22,7 +26,54 @@ async function knownLocations() {
   return rows.map((r) => r.v);
 }
 
-exports.getConfig = async (req, res) => res.json({ ...(await merged()), known_locations: await knownLocations() });
+exports.getConfig = async (req, res) => {
+  const c = await merged(); const up = await inst.uploaded();
+  // The locations of the dropdown and the records, plus any that only have setup files (a location renamed since).
+  const names = []; const seen = new Set();
+  for (const n of [...await knownLocations(), ...Object.keys(c.locations), ...Object.keys(up)]) { const k = String(n).trim().toLowerCase(); if (k && !seen.has(k)) { seen.add(k); names.push(n); } }
+  res.json({ ...c, known_locations: names, installers: await inst.overview(c.locations, names) });
+};
+
+/** One setup file of one location, uploaded from the website: location + kind (linux_bin | linux_json | windows_exe) + file. A new upload replaces the current file. */
+exports.installerUpload = multer({
+  storage: multer.diskStorage({ destination: (req, file, cb) => fs.mkdir(inst.INCOMING, { recursive: true }, (e) => cb(e ? inst.friendly(e) : null, inst.INCOMING)), filename: (req, file, cb) => cb(null, `${crypto.randomUUID()}.part`) }),
+  limits: { fileSize: inst.MAX_BYTES, files: 1, fields: 5 },
+  fileFilter: (req, file, cb) => {
+    if (!inst.EXT.test(file.originalname)) return cb(bad('Upload the setup file: UEMS_LinuxAgent.bin, serverinfo.json or the Windows .exe'));
+    // The form sends location and kind before the file, so a wrong kind is refused before any of the file is written.
+    const kind = req.body && req.body.kind;
+    if (kind !== undefined) {
+      if (!Object.hasOwn(inst.KINDS, String(kind))) return cb(bad('Unknown setup file type'));
+      const spec = inst.KINDS[kind];
+      if (!spec.ext.test(file.originalname)) return cb(bad(`${spec.label}: choose a file ending in ${spec.ext.source.replace(/[\\$]/g, '')}`));
+    }
+    return cb(null, true);
+  },
+}).single('file');
+exports.uploadInstaller = async (req, res) => {
+  if (!req.file) throw bad('Choose the setup file to upload');
+  try {
+    const meta = await inst.accept({ location: req.body.location, kind: req.body.kind, tmp: req.file.path, originalName: req.file.originalname, user: req.user });
+    audit(req, 'update', 'me_installer', null, { location: String(req.body.location).trim(), kind: req.body.kind, name: meta.name, size: meta.size, sha256: meta.sha256 });
+    res.json(meta);
+  } catch (e) { throw inst.friendly(e); }
+  finally { await fs.promises.rm(req.file.path, { force: true }).catch(() => {}); }
+};
+/** Remove a setup file: the uploaded one, and an older path of the same kind set before uploads existed. */
+exports.removeInstaller = async (req, res) => {
+  const { location, kind } = req.body;
+  const old = await inst.remove(location, kind);
+  const cur = await merged(); const key = Object.keys(cur.locations).find((k) => k.trim().toLowerCase() === String(location).trim().toLowerCase());
+  if (key) {
+    const p = { ...cur.locations[key] };
+    if (kind === 'windows_exe') p.windows_file = '';
+    else p.linux_files = (p.linux_files || []).filter((f) => !(kind === 'linux_bin' ? /\.bin$/i : /\.json$/i).test(f));
+    if (!(p.linux_files || []).length && !p.windows_file) delete cur.locations[key]; else cur.locations[key] = p;
+    await setSetting('me_deploy', cur);
+  }
+  audit(req, 'delete', 'me_installer', null, { location: String(location).trim(), kind, name: old ? old.name : null });
+  res.json({ ok: true });
+};
 
 exports.putConfig = async (req, res) => {
   const cur = await merged();
@@ -59,7 +110,7 @@ const save = (t, r) => db.query(
 
 const jobs = agentJobs({
   kind: 'me',
-  getCfg: merged,
+  getCfg: async () => { const c = await merged(); return { ...c, locations: await inst.effectiveLocations(c.locations) }; },   // uploaded setup files take the place of older paths
   applyOptions: (cfg, o) => {
     if (o.windows_dest_dir) cfg.windows_dest_dir = windowsDir(o.windows_dest_dir);
     if (o.linux_dest_dir) cfg.linux_dest_dir = linuxDir(o.linux_dest_dir);
@@ -69,7 +120,8 @@ const jobs = agentJobs({
     ...(targets.some((t) => t.os === 'windows') ? [{ key: 'windows_dest_dir', label: 'Windows destination folder', value: cfg.windows_dest_dir, hint: 'The location\'s setup .exe is copied here (created if missing), then run from this folder.' }] : []),
   ],
   installBlock,
-  run: (t, cfg, mode, password) => runAsset(t, password, cfg, mode),
+  // The files are looked up again for each asset, so a batch that is running uses the newest upload, and never a file that has since been replaced or removed.
+  run: async (t, cfg, mode, password) => runAsset(t, password, { ...cfg, locations: await inst.effectiveLocations((await merged()).locations) }, mode),
   save,
   messages: {
     verify: { running: 'Checking the agent binary and service', present: () => 'Binary found and service running', missing: (_, d) => (d ? `Binary not found; service ${stateText(d.service.state)}` : 'No agent found on this host') },

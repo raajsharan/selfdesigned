@@ -15,12 +15,13 @@ ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=5
 
-# Hardening: the service only needs to write backups.
+# Hardening: the service only needs to write backups, and the var folder (the Nessus Windows setup file uploaded from the website, pinned SSH host keys).
+# Create the folder once:  sudo install -d -o inventory -g inventory -m 0700 /opt/inventory/var
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/backups/inventory
+ReadWritePaths=/var/backups/inventory -/opt/inventory/var
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

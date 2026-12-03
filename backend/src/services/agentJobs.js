@@ -7,6 +7,7 @@ const { pageKey } = require('../config/pages');
 const { decrypt } = require('../utils/crypto');
 const { audit } = require('./auditService');
 const { bad, notFound } = require('../utils/httpError');
+const { agentOs, NOT_APPLICABLE } = require('../utils/agentOs');
 
 const CONCURRENCY = 4;
 const JOB_TTL_MS = 60 * 60 * 1000;
@@ -45,15 +46,17 @@ module.exports = function agentJobs(opts) {
       const fields = (r.config && r.config.fields) || [];
       const uf = findField(fields, cfg.login_user_fields, false); const pf = findField(fields, cfg.login_pass_fields, true);
       const username = uf ? String(r.data[uf.key] || '').trim() : ''; const enc = pf ? r.secrets[pf.key] : null;
+      const os = agentOs(r.os_type);   // null for VMware ESXi / Proxmox VE: the agents do not apply
       let skip = null;
-      if (!(r.ip_address || r.hostname)) skip = 'The record has no IP address or hostname.';
+      if (!os) skip = NOT_APPLICABLE;
+      else if (!(r.ip_address || r.hostname)) skip = 'The record has no IP address or hostname.';
       else if (!enc) skip = 'No password is saved on the record.';
       else if (!username) skip = 'No SSH username is saved on the record.';
       const t = {
-        source, id: r.id, name: r.vm_name || r.hostname || String(r.id), location: r.location || 'No location', os_type: r.os_type,
-        os: /windows/i.test(r.os_type || '') ? 'windows' : 'linux', host: r.ip_address || r.hostname, username, enc, skip, reason: skip && (enc ? 'no_username' : 'no_password'),
+        source, id: r.id, name: r.vm_name || r.hostname || String(r.id), location: r.location || 'No location', no_location: !String(r.location || '').trim(), os_type: r.os_type,
+        os, host: r.ip_address || r.hostname, username, enc, skip, reason: skip && (!os ? 'not_applicable' : enc ? 'no_username' : 'no_password'),
       };
-      t.block = opts.installBlock ? opts.installBlock(cfg, t) : null;
+      t.block = os && opts.installBlock ? opts.installBlock(cfg, t) : null;
       out.push(t);
     }
     return out;

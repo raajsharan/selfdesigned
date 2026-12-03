@@ -122,6 +122,9 @@ const nessusPage = [auth, requirePageAccess('nessus-status')];
 api.get('/nessus-status', ...nessusPage, h(nessus.list));
 api.get('/nessus-status/config', ...nessusPage, adminOnly, h(nessus.getConfig));
 api.put('/nessus-status/config', ...nessusPage, adminOnly, h(nessus.putConfig));
+// The Windows setup file (.msi or .exe): sign-in, page access and admin are checked before the upload is read.
+api.post('/nessus-status/windows-installer', strict, ...nessusPage, adminOnly, nessus.installerUpload, h(nessus.uploadInstaller));
+api.delete('/nessus-status/windows-installer', strict, ...nessusPage, adminOnly, h(nessus.removeInstaller));
 const nessusItems = [body('items').isArray({ min: 1, max: 200 }), body('items.*.source').isString(), body('items.*.id').isInt({ min: 1 })];
 api.post('/nessus-status/preview', ...nessusPage, adminOnly, ...nessusItems, validate, h(nessus.preview));
 api.post('/nessus-status/jobs', strict, ...nessusPage, adminOnly, ...nessusItems, body('mode').isIn(['verify', 'install']), body('options').optional().isObject(), validate, h(nessus.startJob));
@@ -131,6 +134,9 @@ api.put('/nessus-status/:source/:id', ...nessusPage, intId, body('installed').is
 const mePage = [auth, requirePageAccess('software-status')];
 api.get('/software-status/config', ...mePage, adminOnly, h(meDeploy.getConfig));
 api.put('/software-status/config', ...mePage, adminOnly, h(meDeploy.putConfig));
+// The setup files of a location (Linux .bin + serverinfo.json, Windows .exe): sign-in, page access and admin are checked before the upload is read.
+api.post('/software-status/installers', strict, ...mePage, adminOnly, meDeploy.installerUpload, h(meDeploy.uploadInstaller));
+api.delete('/software-status/installers', strict, ...mePage, adminOnly, body('location').isString().isLength({ min: 1, max: 128 }), body('kind').isIn(['linux_bin', 'linux_json', 'windows_exe']), validate, h(meDeploy.removeInstaller));
 api.post('/software-status/preview', ...mePage, adminOnly, ...nessusItems, validate, h(meDeploy.preview));
 api.post('/software-status/jobs', strict, ...mePage, adminOnly, ...nessusItems, body('mode').isIn(['verify', 'install']), body('options').optional().isObject(), validate, h(meDeploy.startJob));
 api.get('/software-status/jobs/:jobId', ...mePage, adminOnly, h(meDeploy.getJob));
