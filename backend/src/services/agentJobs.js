@@ -40,13 +40,13 @@ module.exports = function agentJobs(opts) {
     for (const { source, id } of items) {
       if (!user.pages.has(pageKey(source))) continue;
       const { rows } = await db.query(
-        `SELECT r.id, r.vm_name, r.hostname, r.ip_address, r.os_type, r.location, r.data, r.secrets, p.config
+        `SELECT r.id, r.vm_name, r.hostname, r.ip_address, r.os_type, r.location, r.data, r.secrets, p.config, p.title AS page_title
          FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id WHERE p.slug = $1 AND r.id = $2 AND r.is_deleted = FALSE AND r.is_decommissioned = FALSE`, [source, id]);
       const r = rows[0]; if (!r) continue;
       const fields = (r.config && r.config.fields) || [];
       const uf = findField(fields, cfg.login_user_fields, false); const pf = findField(fields, cfg.login_pass_fields, true);
       const username = uf ? String(r.data[uf.key] || '').trim() : ''; const enc = pf ? r.secrets[pf.key] : null;
-      const os = agentOs(r.os_type);   // null for VMware ESXi / Proxmox VE: the agents do not apply
+      const os = agentOs(r.os_type, source, r.page_title);   // null for VMware ESXi / Proxmox VE hosts and appliances: the agents do not apply
       let skip = null;
       if (!os) skip = NOT_APPLICABLE;
       else if (!(r.ip_address || r.hostname)) skip = 'The record has no IP address or hostname.';

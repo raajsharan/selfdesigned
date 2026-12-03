@@ -63,7 +63,7 @@ function Settings({ open, onClose }) {
     <Modal open={open} title="ME agent install settings" width={820} onCancel={onClose} onOk={save} okText="Save" destroyOnClose forceRender>
       <Form form={form} layout="vertical" style={{ maxHeight: '68vh', overflow: 'auto', paddingRight: 8 }}>
         <Alert type="info" showIcon style={{ marginBottom: 16 }} message="Windows and Linux assets only"
-          description="The agent is not installed on VMware ESXi or Proxmox VE hosts. To install, the setup files of the asset's location are copied to the destination folder on the asset (created if missing), then the installer runs from there. Linux needs two files, Windows one. An asset with no Location is not installed: set its Location on the record first." />
+          description="The agent is not installed on VMware ESXi or Proxmox VE hosts, or on appliances. To install, the setup files of the asset's location are copied to the destination folder on the asset (created if missing), then the installer runs from there. Linux needs two files, Windows one. An asset with no Location is not installed: set its Location on the record first." />
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
           <Form.Item name="linux_dest_dir" label="Linux destination folder"><Input placeholder="/tmp/ManageEngineAgent" /></Form.Item>
           <Form.Item name="windows_dest_dir" label="Windows destination folder"><Input placeholder="C:\Temp\ManageEngineAgent" /></Form.Item>

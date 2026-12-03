@@ -85,7 +85,7 @@ export default function InstallWizard({ base, agentName = 'agent', job, onClose,
               <div className="nw-row" key={`${t.source}-${t.id}`}>
                 <div><b>{t.name}</b> <span className="nw-dim">{t.os_type}</span>{(!t.can_run || blocked(t)) && <div className="nw-dim small">Will be skipped</div>}</div>
                 {t.can_run && blocked(t)
-                  ? <span className="nw-skip"><span className="nx-pill warn"><ExclamationCircleFilled style={{ fontSize: 11 }} />No installer set</span><span className="nw-dim small">{t.install_block}</span></span>
+                  ? <span className="nw-skip"><span className="nx-pill warn"><ExclamationCircleFilled style={{ fontSize: 11 }} />Can&apos;t install</span><span className="nw-dim small">{t.install_block}</span></span>
                   : t.can_run
                   ? <span className="nw-login"><KeyOutlined /> <code>{t.username}</code> · password saved</span>
                   : t.reason === 'not_applicable'

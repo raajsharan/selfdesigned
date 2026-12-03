@@ -4,7 +4,7 @@ const { unionSql } = require('../utils/inventoryUnion');
 const { audit } = require('../services/auditService');
 const groups = require('../services/ecGroupService');
 const { bad } = require('../utils/httpError');
-const { agentOs } = require('../utils/agentOs');
+const { agentOs, pageTitles } = require('../utils/agentOs');
 
 const macKey = (m) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
 const shortName = require('../utils/shortName');
@@ -80,9 +80,10 @@ exports.softwareStatus = async (req, res) => {
     `SELECT t.*, l.installed AS local_installed, l.last_checked_at AS local_checked_at, l.check_error AS local_error
      FROM (${unionSql('id, vm_name, hostname, ip_address, mac_address, os_type, server_status, location', 'is_deleted = FALSE AND is_decommissioned = FALSE')}) t
      LEFT JOIN me_agent_status l ON l.source = t.source AND l.asset_id = t.id ORDER BY t.source, t.id`);
+  const titles = await pageTitles();
   res.json({ configured: !error, error, rows: rows.filter((a) => req.user.pages.has(`page:${a.source}`)).map((a) => {
-    // VMware ESXi / Proxmox VE hosts take no agent: not applicable, whatever Endpoint Central knows about them.
-    if (!agentOs(a.os_type)) return { ...a, agent_state: 'not_applicable', agent_status: null, agent_version: null, last_contact: null, last_checked_at: null, check_error: null, in_ec: false };
+    // VMware ESXi / Proxmox VE hosts and appliances take no agent: not applicable, whatever Endpoint Central knows about them.
+    if (!agentOs(a.os_type, a.source, titles.get(a.source))) return { ...a, agent_state: 'not_applicable', agent_status: null, agent_version: null, last_contact: null, last_checked_at: null, check_error: null, in_ec: false };
     const m = byMac.get(macK(a.mac_address)) || byName.get(short(a.hostname)) || byName.get(short(a.vm_name)) || byIp.get(a.ip_address);
     // Endpoint Central is the source of truth when it knows the asset; otherwise fall back to our own last check.
     let state;

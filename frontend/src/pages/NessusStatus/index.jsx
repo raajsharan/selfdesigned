@@ -42,7 +42,7 @@ function Settings({ open, onClose }) {
     <Modal open={open} title="Nessus install settings" width={640} onCancel={onClose} onOk={save} okText="Save" destroyOnClose forceRender>
       <Form form={form} layout="vertical" style={{ maxHeight: '68vh', overflow: 'auto', paddingRight: 8 }}>
         <Alert type="info" showIcon style={{ marginBottom: 16 }} message="Windows and Linux assets only"
-          description="The agent is not installed on VMware ESXi or Proxmox VE hosts. Linux assets are installed with Tenable's one-line command, run on the asset (curl is installed first when it is missing); it installs the agent and links it with the key and group below. Windows assets are installed from the setup file below." />
+          description="The agent is not installed on VMware ESXi or Proxmox VE hosts, or on appliances. Linux assets are installed with Tenable's one-line command, run on the asset (curl is installed first when it is missing); it installs the agent and links it with the key and group below. Windows assets are installed from the setup file below." />
 
         <Form.Item label="Windows setup file (.msi or .exe)" extra="One file for every location. When Tenable releases a new version, upload it here: it replaces this file and is used for every new Windows install.">
           {file ? (

@@ -8,7 +8,7 @@ const { runAsset, CLOUD_HOST, CLOUD_PORT, DEFAULT_GROUP, ARGS, EXE_ARGS_MISSING 
 const installer = require('../services/nessusInstallerService');
 const { windowsDir } = require('../services/ansibleRunner');
 const agentJobs = require('../services/agentJobs');
-const { agentOs } = require('../utils/agentOs');
+const { agentOs, pageTitles } = require('../utils/agentOs');
 const { bad, notFound } = require('../utils/httpError');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -30,8 +30,9 @@ exports.list = async (req, res) => {
                  WHEN n.installed THEN 'installed' ELSE 'not_installed' END AS agent_state
      FROM (${unionSql('id, vm_name, hostname, ip_address, os_type, server_status, location', 'is_deleted = FALSE AND is_decommissioned = FALSE')}) u
      LEFT JOIN nessus_status n ON n.source = u.source AND n.asset_id = u.id ORDER BY u.source, u.id`);
-  // VMware ESXi / Proxmox VE hosts take no agent: marked not applicable, and the page leaves them out of its figures.
-  res.json(rows.filter((r) => req.user.pages.has(pageKey(r.source))).map((r) => (agentOs(r.os_type) ? r : { ...r, agent_installed: false, agent_state: 'not_applicable' })));
+  // VMware ESXi / Proxmox VE hosts and appliances take no agent: marked not applicable, and the page leaves them out of its figures.
+  const titles = await pageTitles();
+  res.json(rows.filter((r) => req.user.pages.has(pageKey(r.source))).map((r) => (agentOs(r.os_type, r.source, titles.get(r.source)) ? r : { ...r, agent_installed: false, agent_state: 'not_applicable' })));
 };
 
 exports.setStatus = async (req, res) => {
