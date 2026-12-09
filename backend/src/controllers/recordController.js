@@ -341,7 +341,7 @@ exports.templateXlsx = async (req, res) => {
   ws.getRow(1).font = { bold: true }; ws.columns.forEach((c) => { c.width = 22; });
   fs.forEach((f, i) => { if (f.type === 'password') ws.getColumn(i + 1).numFmt = '@'; });   // text format: a password such as 007 or 1E5 stays as typed
   if (fs.some((f) => f.type === 'password')) {
-    const notes = wb.addWorksheet('Notes');
+    const notes = wb.addWorksheet(ws.name.toLowerCase() === 'notes' ? 'Import notes' : 'Notes');
     ['Password columns are imported too. They are encrypted when saved and are never shown on the import preview.',
       'Keep this file safe while it holds passwords, and delete it after the import.',
       'Leave a password cell empty to keep the password a record already has.',
@@ -366,12 +366,26 @@ function cellText(cell) {
 function cellPassword(cell) {
   const v = cell && cell.value;
   if (v === null || v === undefined) return '';
-  if (v instanceof Date) throw bad('A password cell was read as a date. Format the password column as Text in Excel.');
-  const s = typeof v === 'string' ? v : typeof v === 'object' ? String(v.text ?? v.result ?? (v.richText ? v.richText.map((r) => r.text).join('') : '')) : String(v);
+  const DATE = 'A password cell was read as a date. Format the password column as Text in Excel.';
+  if (v instanceof Date) throw bad(DATE);
+  let s;
+  if (typeof v === 'string') s = v;
+  else if (typeof v === 'number' || typeof v === 'boolean') s = String(v);
+  else if (typeof v === 'object') {
+    if (v.error) throw bad('A password cell holds an Excel error (' + String(v.error).slice(0, 12) + '). Paste the password as plain text.');
+    if (v.formula !== undefined || v.sharedFormula !== undefined) {   // a formula counts by its saved result, and only when that is text or a number
+      const r = v.result;
+      if (r instanceof Date) throw bad(DATE);
+      if (r === undefined || r === null) throw bad('A password cell holds a formula with no saved value. Paste the password as plain text.');
+      if (typeof r === 'object') throw bad('A password cell holds an Excel error. Paste the password as plain text.');
+      s = String(r);
+    } else if (v.richText) s = v.richText.map((x) => x.text).join('');
+    else if (typeof v.text === 'string') s = v.text;
+    else throw bad('A password cell could not be read as text. Paste the password as plain text.');
+  } else s = String(v);
   return s.trim() === '' ? '' : s;
 }
 const PASSWORD_MAX = 1000;
-const sameSecret = (enc, plain) => { try { return decrypt(enc) === plain; } catch { return false; } };
 
 /**
  * Parse the first sheet into plan rows: create / merge / error. Nothing is written. A row's passwords are kept apart (`passwords`, plain text, in memory
@@ -419,12 +433,18 @@ async function planImport(page, buffer) {
       identity.forEach((k) => seen.add(k));
       const merged = { ...(existing ? existing.data : {}), ...data }; const mergedSecrets = { ...(existing ? existing.secrets : {}), ...secrets };
       finalize(page, merged, mergedSecrets);
+      // What the save will really keep: finalize drops the password of a field hidden by its "show if" rule, so only passwords that survive count.
+      for (const k of Object.keys(passwords)) if (!mergedSecrets[k]) delete passwords[k];
       const cols = promote(page, merged);
       await validateTag(cols.department, cols.asset_tag);
       await assertGlobalUnique(db, existing && existing.id, cols); await assertFieldUnique(db, page, existing && existing.id, merged);
       const changes = existing ? Object.keys(data).filter((k) => JSON.stringify(existing.data[k]) !== JSON.stringify(data[k])).map((k) => ({ field: k, from: existing.data[k] ?? null, to: data[k] })) : [];
       // A password is only ever shown as "(set)" / "(new password)": the preview says that one changes, never what it is.
-      if (existing) for (const k of Object.keys(passwords)) if (!existing.secrets[k] || !sameSecret(existing.secrets[k], passwords[k])) changes.push({ field: k, from: existing.secrets[k] ? '(set)' : null, to: '(new password)' });
+      // A supplied password always reads as new: comparing it with the stored one would tell a user who may not view passwords whether a guess is right.
+      if (existing) {
+        for (const k of Object.keys(passwords)) changes.push({ field: k, from: existing.secrets[k] ? '(set)' : null, to: '(new password)' });
+        for (const k of Object.keys(existing.secrets)) if (!mergedSecrets[k]) changes.push({ field: k, from: '(set)', to: '(password cleared)' });   // dropped by a "show if" rule
+      }
       plan.push({ row: r, action: existing ? 'merge' : 'create', id: existing ? existing.id : null, data, passwords, changes });
     } catch (e) { plan.push({ row: r, action: 'error', errors: [e.message], data: raw, passwords: {} }); }
   }

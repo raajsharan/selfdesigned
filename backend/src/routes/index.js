@@ -51,7 +51,7 @@ api.post('/decommissioned/:id/reactivate', auth, requirePageAccess('decommission
 api.get('/recycle-bin', auth, requirePageAccess('recycle-bin'), h(life.recycleList));
 api.post('/recycle-bin/:id/restore', auth, requirePageAccess('recycle-bin'), intId, validate, h(life.recycleRestore));
 api.delete('/recycle-bin/:id', auth, requirePageAccess('recycle-bin'), adminOnly, intId, validate, h(life.recyclePurge));
-api.post('/recycle-bin/purge', strict, auth, requirePageAccess('recycle-bin'), adminOnly, body('ids').isArray({ min: 1, max: 500 }), body('ids.*').isInt({ min: 1 }), validate, h(life.recyclePurgeMany));   // select and delete several for good
+api.post('/recycle-bin/purge', strict, auth, requirePageAccess('recycle-bin'), adminOnly, body('ids').isArray({ min: 1, max: 500 }), body('ids.*').isInt({ min: 1, max: Number.MAX_SAFE_INTEGER }), validate, h(life.recyclePurgeMany));   // select and delete several for good
 api.get('/search', auth, requirePageAccess('search'), query('q').isString().isLength({ min: 2, max: 100 }), validate, h(life.search));
 
 // ---- reports
