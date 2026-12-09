@@ -349,6 +349,7 @@ exports.templateXlsx = async (req, res) => {
     notes.getColumn(1).width = 110;
   }
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Cache-Control', 'no-store');   // always built from the page's current fields: a field added in the Page Designer is in the next download
   res.setHeader('Content-Disposition', `attachment; filename="${req.page.slug}-template.xlsx"`);
   await wb.xlsx.write(res); res.end();
 };
