@@ -43,6 +43,7 @@ api.use('/pages', pageRoutes.designer);          // designing pages
 api.use('/p/:slug', pageRoutes.data);            // records / rows of one designed page
 api.use('/vmware', buildDiscoveryRouter('vmware'));
 api.use('/proxmox', buildDiscoveryRouter('proxmox'));
+api.use('/hyperv', buildDiscoveryRouter('hyperv'));
 api.use('/migration', require('./migrationRoutes'));
 
 // ---- lifecycle

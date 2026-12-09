@@ -21,11 +21,17 @@ module.exports = (typeKey) => {
     body('realm').optional({ values: 'falsy' }).isString().matches(/^[A-Za-z0-9_.-]{1,32}$/).withMessage('Realm: letters, digits, . _ - only'),
     body('username').optional({ values: 'falsy' }).isString().isLength({ max: 128 }), body('token_id').optional({ values: 'falsy' }).isString().isLength({ max: 255 })];
   r.get('/servers', h(c.servers.list));
-  r.post('/servers', body('name').notEmpty(), body('host').notEmpty(), ...(typeKey === 'vmware' ? [body('username').notEmpty()] : []), ...serverRules, validate, h(c.servers.create));
+  r.post('/servers', body('name').notEmpty(), body('host').notEmpty(), ...(typeKey === 'vmware' || typeKey === 'hyperv' ? [body('username').notEmpty()] : []), ...serverRules, validate, h(c.servers.create));
   r.put('/servers/:id', id, ...serverRules, validate, h(c.servers.update));
   r.delete('/servers/:id', id, validate, h(c.servers.remove));
   r.post('/servers/:id/test', id, validate, h(c.servers.test));
 
+  // Windows Hypervisor: register the hosts already on Virtual Env. Records (OS Type Windows, OS Version Hyper-V).
+  if (typeKey === 'hyperv') r.post('/sync-records', h(async (req, res) => {
+    const out = await require('../services/discoveryRegistrationService').syncExisting(req);
+    require('../services/auditService').audit(req, 'sync_records', 'hyperv', null, { checked: out.checked, created: out.created, updated: out.updated });
+    res.json(out);
+  }));
   r.post('/discover', h(c.discover));
   r.post('/discover/:serverId', param('serverId').isInt({ min: 1 }), validate, h(c.discover));
   r.get('/schedule', h(c.schedule.get));

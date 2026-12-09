@@ -2,7 +2,7 @@ import {
   DashboardOutlined, LayoutOutlined, StopOutlined, DeleteOutlined, SearchOutlined,
   SwapOutlined, SafetyCertificateOutlined, AppstoreOutlined, ToolOutlined, CloudOutlined, ClusterOutlined, BarChartOutlined,
   HeartOutlined, DiffOutlined, TeamOutlined, UserSwitchOutlined, SettingOutlined, FormOutlined, UnorderedListOutlined, BellOutlined,
-  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined,
+  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined,
 } from '@ant-design/icons';
 
 // key = page key used by the backend for access control.
@@ -17,6 +17,7 @@ export const NAV = [
     { key: 'migration', label: 'Migration Tracker', path: '/migration', icon: SwapOutlined },
     { key: 'vmware', label: 'VMware Discovery', path: '/vmware', icon: CloudOutlined },
     { key: 'proxmox', label: 'Proxmox Discovery', path: '/proxmox', icon: ClusterOutlined },
+    { key: 'hyperv', label: 'Windows Hypervisor', path: '/hyperv', icon: WindowsOutlined },
     { key: 'esxi-utilization', label: 'ESXi Utilization', path: '/esxi-utilization', icon: PieChartOutlined },
   ] },
   { group: 'Security & Software', items: [

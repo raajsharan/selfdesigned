@@ -55,7 +55,7 @@ function failure(text) {
  * ("<MARKER>|present|1.2.3"). Resolves to { kind: 'present' | 'missing' | 'login_failed' | 'unreachable' | 'failed', version, msg, log }.
  * `asset` = { host, os: 'linux' | 'windows', username, password }.
  */
-async function runPlaybook({ playbook, marker, asset, vars, secrets = [] }) {
+async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payload = false }) {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-'));
   const hide = [asset.password, ...secrets].filter(Boolean);
   const scrub = (t) => hide.reduce((s, x) => s.split(x).join('***'), String(t || ''));
@@ -81,6 +81,11 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [] }) {
     const log = scrub(`${out.stdout}${out.stderr ? `\n${out.stderr}` : ''}`);
 
     if (out.err && out.err.code === 'ENOENT') return { kind: 'failed', msg: 'ansible-playbook is not installed on the server', log };
+    // payload: the playbook prints "<MARKER>|<base64>" (a document too big for the detail field); it comes back decoded as `data`.
+    if (payload) {
+      const p = !out.err && out.stdout.match(new RegExp(`${marker}\\|([A-Za-z0-9+/=]+)`));
+      if (p) { try { return { kind: 'present', data: JSON.parse(Buffer.from(p[1], 'base64').toString('utf8')), log }; } catch { return { kind: 'failed', msg: 'The host answered with something that is not JSON', log }; } }
+    }
     const m = out.stdout.match(new RegExp(`${marker}\\|(present|missing)\\|([0-9.]*)(?:\\|([A-Za-z0-9=;_ -]*))?`));
     // An optional third field carries "key=value;key=value" detail, e.g. "binary=found;service=running".
     if (!out.err && m) return { kind: m[1], version: m[2] || null, detail: m[3] ? Object.fromEntries(m[3].split(';').map((x) => x.split('='))) : null, log };

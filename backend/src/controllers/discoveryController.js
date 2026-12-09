@@ -32,6 +32,16 @@ const TYPES = {
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
+  hyperv: {
+    serversTable: 'hyperv_servers', vmsTable: 'hyperv_vms', snapTable: 'hyperv_snapshots', secrets: { password: 'password_encrypted' },
+    needs: (b) => (b.username && b.password ? null : 'username and password are required'),
+    serverCols: ['name', 'host', 'username', 'enabled'],
+    view: `SELECT v.id, v.server_id, s.name AS server_name, v.vm_guid AS ref, v.name, v.state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
+      v.cpu_count, v.memory_mb, s.host AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, ('Generation ' || v.generation) AS extra,
+      v.guest_hostname, v.disk_gb, (v.state IN ('Off', 'Saved')) AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, NULL::text AS folder
+      FROM hyperv_vms v JOIN hyperv_servers s ON s.id = v.server_id`,
+    offLabel: 'Off', svc: () => require('../services/hypervService'), sched: () => require('../services/hypervSchedulerService'),
+  },
 };
 
 const guessOsType = (os = '') => (/windows/i.test(os) ? 'Windows' : /esxi/i.test(os) ? 'VMware ESXi' : /linux|ubuntu|debian|centos|rhel|red hat|suse|alma|rocky|l2[46]|other26|oracle/i.test(os) ? 'Linux' : null);
@@ -171,7 +181,7 @@ module.exports = function buildDiscoveryController(typeKey) {
   const snapshots = async (req, res) => {
     const { rows } = await db.query(`SELECT s.id, s.name AS snapshot, s.description, s.created_at, v.id AS vm_id, v.name AS vm_name, v.server_name, v.host
       FROM ${T.snapTable} s JOIN (${T.view}) v ON v.id = s.vm_id ORDER BY s.created_at DESC NULLS LAST LIMIT 1000`);
-    res.json({ rows, supported: typeKey === 'proxmox',
+    res.json({ rows, supported: typeKey !== 'vmware',
       note: typeKey === 'vmware' ? 'The vSphere REST API does not expose snapshot details, so snapshots are not collected for VMware yet.' : null });
   };
 
@@ -281,7 +291,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     const hostInfo = (v) => {   // { ip, department, location, owner, record_page, tried } of the host the VM runs on
       const h = v.host; if (!h) return { ip: null, tried: [] };
       const s = servers.get(v.server_id);
-      const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1)) ? s.host : null;   // such a server IS the host
+      const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
       const keys = [...new Set([String(h).toLowerCase(), short(h), ...(standalone ? [String(standalone).toLowerCase()] : [])])];
       const find = (I) => { for (const k of keys) { const r = I.name.get(k) || I.short.get(k) || I.ip.get(k) || I.any.get(k); if (r) return r; } return null; };
       const r = find(V) || find(O);

@@ -1,0 +1,53 @@
+# List the VMs of one Hyper-V host. Driven by backend/src/services/hypervService.js (inventory = a single Windows host named "target",
+# reached over SSH with PowerShell as the shell).
+#   list_vms   false = only prove the login and the Hyper-V module (the "Test" button)
+# The last task prints  HYPERV_JSON|<base64 of a JSON document>  (base64 keeps it on one line, whatever the VM names hold).
+- name: Read the VMs of a Hyper-V host
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Ask Hyper-V
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Write-Output 'AGENT_ERROR: the Hyper-V PowerShell module is not installed on this host'; exit 0 }
+        $out = [ordered]@{ host = $env:COMPUTERNAME; vms = @() }
+        if (${{ 'true' if list_vms | bool else 'false' }}) {
+          $kvp = @{}
+          try {
+            foreach ($cs in (Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem -Filter "Caption='Virtual Machine'")) {
+              $k = Get-CimAssociatedInstance -InputObject $cs -ResultClassName Msvm_KvpExchangeComponent -ErrorAction SilentlyContinue
+              $items = @{}
+              foreach ($x in @($k.GuestIntrinsicExchangeItems)) { $d = ([xml]$x).INSTANCE.PROPERTY; $items[$d[0].VALUE] = $d[2].VALUE }
+              $kvp[$cs.Name] = $items
+            }
+          } catch { }
+          $out.vms = @(Get-VM | ForEach-Object {
+            $vm = $_
+            $g = $kvp[[string]$vm.Id]
+            $disk = 0
+            try { foreach ($h in (Get-VMHardDiskDrive -VM $vm)) { $v = Get-VHD -Path $h.Path -ErrorAction SilentlyContinue; if ($v) { $disk += $v.Size } } } catch { }
+            $ips = @(); $macs = @()
+            foreach ($n in $vm.NetworkAdapters) {
+              if ($n.MacAddress) { $macs += (($n.MacAddress -replace '(..)(?=.)', '$1:')).ToUpper() }
+              foreach ($a in $n.IPAddresses) { if ($a -match '^\d+\.\d+\.\d+\.\d+$' -and $a -notlike '169.254.*') { $ips += $a } }
+            }
+            $snaps = @(Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ name = $_.Name; created = $_.CreationTime.ToString('o') } })
+            [ordered]@{
+              guid = [string]$vm.Id; name = $vm.Name; state = [string]$vm.State; generation = $vm.Generation
+              cpu = $vm.ProcessorCount; memory_mb = [int]($vm.MemoryAssigned / 1MB); memory_startup_mb = [int]($vm.MemoryStartup / 1MB)
+              disk_gb = [math]::Round($disk / 1GB, 1); ips = $ips; macs = $macs; snapshots = $snaps
+              os = $(if ($g) { $g['OSName'] } else { $null }); fqdn = $(if ($g) { $g['FullyQualifiedDomainName'] } else { $null })
+            }
+          })
+        }
+        $json = $out | ConvertTo-Json -Depth 6 -Compress
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+      register: hv
+      changed_when: false
+    - name: Fail with the host's own message when the module is missing
+      ansible.builtin.fail:
+        msg: "{{ hv.stdout | trim }}"
+      when: "'AGENT_ERROR' in hv.stdout"
+    - name: Report
+      ansible.builtin.debug:
+        msg: "HYPERV_JSON|{{ hv.stdout | trim }}"

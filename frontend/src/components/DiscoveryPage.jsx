@@ -21,7 +21,12 @@ const SERVER_FIELDS = {
     { name: 'password', label: 'Password', type: 'password', help: 'Required unless an API token is entered below.' },
     { name: 'token_id', label: 'API token ID (optional, overrides the password)', help: 'Format: user@realm!tokenid', max: 255 }, { name: 'token_secret', label: 'API token secret', type: 'password' },
     { name: 'verify_ssl', label: 'Verify TLS certificate', type: 'bool', default: true }, { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
+  hyperv: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'Hyper-V host', required: true, help: 'Hostname or IP, without https://. The host needs OpenSSH Server and the Hyper-V PowerShell module.' },
+    { name: 'username', label: 'Username', required: true, help: 'An administrator of the host, e.g. Administrator or DOMAIN\\user', max: 128 }, { name: 'password', label: 'Password', type: 'password', required: true },
+    { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
+const HOST_WORD = { vmware: 'Host', proxmox: 'Node', hyperv: 'Hyper-V host' };
+const OFF_WORD = { vmware: 'Powered off', proxmox: 'Stopped', hyperv: 'Off' };
 /** "In inventory", with where it was found (the page, and whether it matched by MAC, IP or name) so it can be looked up there. */
 function InvTag({ r }) {
   const { pages } = usePages();
@@ -121,7 +126,7 @@ function MacLookupTab({ type, servers }) {
   const cols = [
     { title: 'VM Name', dataIndex: 'name', render: (v) => <b>{v}</b> },
     { title: 'Hostname', dataIndex: 'hostname', render: (v) => v || <span style={{ color: 'var(--faint)' }}>Not Available</span> },
-    { title: type === 'vmware' ? 'ESXi Host' : 'Node', dataIndex: 'host', render: (v) => v || '-' },
+    { title: type === 'vmware' ? 'ESXi Host' : HOST_WORD[type], dataIndex: 'host', render: (v) => v || '-' },
     { title: 'OS Type', dataIndex: 'os', render: (v) => v || '-' },
     { title: 'VM IPs', dataIndex: 'vm_ips', render: lines },
     { title: 'MAC Address(es)', dataIndex: 'mac_addresses', render: (v) => (v && v.length ? <div style={{ display: 'grid', gap: 4 }}>{v.map((m) => <Tag key={m} color={m && 'green'} className="mono" style={{ margin: 0, width: 'fit-content' }}>{m}</Tag>)}</div> : '-') },
@@ -175,12 +180,23 @@ export default function DiscoveryPage({ type, title, sub }) {
       t.reload(); loadTab(tab); api.get(`/${type}/servers`).then((x) => setServers(x.data));
     } catch (e) { message.error(errMsg(e)); } finally { setRunning(false); }
   };
+  const [syncing, setSyncing] = useState(false);
+  // Windows Hypervisor: add the hosts that were saved on Virtual Env. Records before this page existed.
+  const syncRecords = async () => {
+    setSyncing(true);
+    try {
+      const r = (await api.post(`/${type}/sync-records`)).data;
+      const text = r.checked ? `${r.checked} Hyper-V host(s) on Virtual Env. Records: ${r.created} added, ${r.updated} updated, ${r.exists} already here${r.skipped ? `, ${r.skipped} skipped` : ''}` : 'No Windows record with OS Version Hyper-V was found on Virtual Env. Records.';
+      (r.notes || []).length ? message.warning(`${text}. ${r.notes.slice(0, 3).join(' | ')}`, 10) : message.success(text);
+      api.get(`/${type}/servers`).then((x) => setServers(x.data));
+    } catch (e) { message.error(errMsg(e)); } finally { setSyncing(false); }
+  };
   const saveSched = async (patch) => { const n = { ...sched, ...patch }; setSched(n); try { setSched((await api.put(`/${type}/schedule`, n)).data); } catch (e) { message.error(errMsg(e)); } };
 
   const vmCols = [
     { title: 'Name', dataIndex: 'name', render: (v) => <b>{v}</b>, ellipsis: true }, { title: 'State', dataIndex: 'state', render: stateTag, width: 90 },
     { title: 'IP', dataIndex: 'ip_address', render: (v) => v || '-' }, { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <MacCell macs={v} /> },
-    { title: 'OS', dataIndex: 'os', ellipsis: true, render: (v) => v || '-' }, { title: type === 'vmware' ? 'Host' : 'Node', dataIndex: 'host', render: (v) => v || '-' },
+    { title: 'OS', dataIndex: 'os', ellipsis: true, render: (v) => v || '-' }, { title: HOST_WORD[type], dataIndex: 'host', render: (v) => v || '-' },
     ...(type === 'vmware' ? [{ title: 'Cluster', dataIndex: 'cluster', render: (v) => v || '-' }] : []), { title: 'Server', dataIndex: 'server_name' },
     { title: 'CPU / RAM', render: (_, r) => `${r.cpu_count || '-'} / ${r.memory_mb ? `${Math.round(r.memory_mb / 1024)} GB` : '-'}` },
     { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <InvTag r={r} /> : <Tag>Not in inventory</Tag> },
@@ -197,11 +213,11 @@ export default function DiscoveryPage({ type, title, sub }) {
       <Table rowKey="id" size="small" loading={t.loading} dataSource={t.rows} columns={vmCols} pagination={t.pagination} scroll={{ x: 'max-content' }} />
     </>) },
     { key: 'dashboard', label: 'Dashboard', children: !d.dashboard ? null : (<>
-      <div className="stat-grid"><Stat label="Total VMs" value={d.dashboard.totals.total} /><Stat label={type === 'vmware' ? 'Powered off' : 'Stopped'} value={d.dashboard.totals.off} /><Stat label="Not seen in last discovery" value={d.dashboard.totals.missing} tone={d.dashboard.totals.missing ? 'warn' : ''} />
+      <div className="stat-grid"><Stat label="Total VMs" value={d.dashboard.totals.total} /><Stat label={OFF_WORD[type]} value={d.dashboard.totals.off} /><Stat label="Not seen in last discovery" value={d.dashboard.totals.missing} tone={d.dashboard.totals.missing ? 'warn' : ''} />
         <Stat label="With snapshots" value={d.dashboard.totals.with_snapshots} /><Stat label="Not in inventory" value={d.dashboard.totals.not_in_inventory} tone={d.dashboard.totals.not_in_inventory ? 'warn' : 'good'} />
         <Stat label="vCPUs" value={d.dashboard.totals.cpus} /><Stat label="Memory (GB)" value={Math.round(d.dashboard.totals.memory_mb / 1024)} /></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px,1fr))', gap: 16 }}>
-        {[['By state', 'by_state'], ['By server', 'by_server'], ['Top operating systems', 'by_os'], [`Top ${type === 'vmware' ? 'hosts' : 'nodes'}`, 'by_host']].map(([h, k]) => <div className="card" key={k}><b>{h}</b><div style={{ marginTop: 10 }}><BarList rows={d.dashboard[k]} /></div></div>)}</div></>) },
+        {[['By state', 'by_state'], ['By server', 'by_server'], ['Top operating systems', 'by_os'], [`Top ${type === 'proxmox' ? 'nodes' : 'hosts'}`, 'by_host']].map(([h, k]) => <div className="card" key={k}><b>{h}</b><div style={{ marginTop: 10 }}><BarList rows={d.dashboard[k]} /></div></div>)}</div></>) },
     { key: 'drift', label: 'Drift', children: !d.drift ? null : (<>
       <div className="stat-grid"><Stat label="In sync" value={d.drift.summary.in_sync} tone="good" /><Stat label="Differences" value={d.drift.summary.drift} tone={d.drift.summary.drift ? 'warn' : ''} /><Stat label="Not in inventory" value={d.drift.summary.not_in_inventory} tone={d.drift.summary.not_in_inventory ? 'warn' : ''} /></div>
       <Table rowKey="id" size="small" dataSource={d.drift.rows} pagination={pager(25, (d.drift.rows)?.length ?? 0)} scroll={{ x: 'max-content' }}
@@ -218,6 +234,7 @@ export default function DiscoveryPage({ type, title, sub }) {
     { key: 'mac', label: 'MAC lookup', children: <MacLookupTab type={type} servers={servers} /> },
     { key: 'filled', label: 'Filled', children: <FilledTab type={type} servers={servers} /> },
     { key: 'servers', label: 'Servers', children: (<>
+      {type === 'hyperv' && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Hosts are added here automatically when a record on Virtual Env. Records has OS Type Windows and OS Version Hyper-V." description={<>The IP address, username and password come from that record (a user who may view passwords has to save it). {canWrite && <Button size="small" loading={syncing} onClick={syncRecords}>Add hosts from existing records</Button>}</>} />}
       {sched && canWrite && <div className="toolbar"><Switch checked={sched.enabled} onChange={(v) => saveSched({ enabled: v })} /><span>Run discovery automatically every</span>
         <InputNumber min={15} max={10080} value={sched.interval_minutes} onChange={(v) => v && setSched({ ...sched, interval_minutes: v })} onBlur={() => saveSched({})} style={{ width: 90 }} /><span>minutes{sched.last_run ? ` (last run ${dayjs(sched.last_run).format('D MMM HH:mm')})` : ''}</span></div>}
       <CrudTable path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}

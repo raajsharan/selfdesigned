@@ -1,0 +1,44 @@
+-- Migration & Discovery > Windows Hypervisor (Hyper-V). A host is reached over SSH (Windows OpenSSH Server) with a username + password
+-- and asked for its VMs with PowerShell (the Hyper-V module).
+CREATE TABLE IF NOT EXISTS hyperv_servers (
+  id                 SERIAL PRIMARY KEY,
+  name               VARCHAR(128) NOT NULL UNIQUE,
+  host               VARCHAR(255) NOT NULL,
+  username           VARCHAR(255) NOT NULL,
+  password_encrypted TEXT NOT NULL,
+  enabled            BOOLEAN NOT NULL DEFAULT TRUE,
+  last_discovery_at  TIMESTAMPTZ,
+  last_error         TEXT,
+  record_id          BIGINT,                 -- the "Virtual Env. Records" record this server was registered from
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hyperv_vms (
+  id             BIGSERIAL PRIMARY KEY,
+  server_id      INT NOT NULL REFERENCES hyperv_servers(id) ON DELETE CASCADE,
+  vm_guid        VARCHAR(64) NOT NULL,
+  name           VARCHAR(255) NOT NULL,
+  state          VARCHAR(32),               -- Running, Off, Paused, Saved ...
+  ip_address     VARCHAR(64),
+  ip_source      VARCHAR(16),               -- 'mac_mapping' when filled from the uploaded MAC mapping files
+  mac_addresses  TEXT[] NOT NULL DEFAULT '{}',
+  guest_os       VARCHAR(255),
+  guest_hostname VARCHAR(255),
+  cpu_count      INT,
+  memory_mb      INT,
+  disk_gb        NUMERIC(10,1),
+  generation     INT,
+  snapshot_count INT NOT NULL DEFAULT 0,
+  first_seen     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (server_id, vm_guid)
+);
+CREATE INDEX IF NOT EXISTS idx_hyperv_vms_name ON hyperv_vms (lower(name));
+
+CREATE TABLE IF NOT EXISTS hyperv_snapshots (
+  id          BIGSERIAL PRIMARY KEY,
+  vm_id       BIGINT NOT NULL REFERENCES hyperv_vms(id) ON DELETE CASCADE,
+  name        VARCHAR(255) NOT NULL,
+  description TEXT,
+  created_at  TIMESTAMPTZ
+);

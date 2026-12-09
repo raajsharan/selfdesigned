@@ -20,6 +20,7 @@ const MigrationTracker = lazy(() => import('./pages/MigrationTracker'));
 const EsxiUtilization = lazy(() => import('./pages/EsxiUtilization'));
 const VMwareDiscovery = lazy(() => import('./pages/VMwareDiscovery'));
 const ProxmoxDiscovery = lazy(() => import('./pages/ProxmoxDiscovery'));
+const HypervDiscovery = lazy(() => import('./pages/HypervDiscovery'));
 const TenableReport = lazy(() => import('./pages/TenableReport'));
 const NessusStatus = lazy(() => import('./pages/NessusStatus'));
 const EndpointCentral = lazy(() => import('./pages/EndpointCentral'));
@@ -51,7 +52,7 @@ function Guard({ page, children }) {
 const ROUTES = {
   dashboard: <Dashboard />,
   decommissioned: <Decommissioned />, 'recycle-bin': <RecycleBin />, search: <GlobalSearch />, migration: <MigrationTracker />,
-  vmware: <VMwareDiscovery />, 'esxi-utilization': <EsxiUtilization />, proxmox: <ProxmoxDiscovery />, tenable: <TenableReport />, 'nessus-status': <NessusStatus />,
+  vmware: <VMwareDiscovery />, 'esxi-utilization': <EsxiUtilization />, proxmox: <ProxmoxDiscovery />, hyperv: <HypervDiscovery />, tenable: <TenableReport />, 'nessus-status': <NessusStatus />,
   'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />,
   'data-health': <DataHealth />, reconcile: <Reconcile />, 'admin-users': <Users />, 'admin-roles': <Roles />,
   'admin-user-page-control': <UserPageControl />, 'admin-pages': <PagesAdmin />, 'admin-field-library': <FieldLibrary />, 'admin-mac-mapping': <MacMapping />, 'admin-hostname-pattern': <HostnamePattern />, 'admin-dropdowns': <Dropdowns />,
