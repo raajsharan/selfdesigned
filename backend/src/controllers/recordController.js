@@ -331,10 +331,23 @@ exports.exportCsv = async (req, res) => {
     rows.map((r) => ({ ...r.data, _state: r.is_decommissioned ? 'Yes' : '' })));
 };
 
+// What an import file may hold: every field of the page, the password fields too (they are encrypted when saved and never shown again by the import).
+const importFields = (page) => fieldsOf(page).filter((f) => f.type !== 'hostname_suggest');
+
 exports.templateXlsx = async (req, res) => {
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(req.page.title.slice(0, 30));
-  ws.addRow(plainFields(req.page).map((f) => f.label + (f.required ? ' *' : '')));
+  const fs = importFields(req.page);
+  ws.addRow(fs.map((f) => f.label + (f.required ? ' *' : '')));
   ws.getRow(1).font = { bold: true }; ws.columns.forEach((c) => { c.width = 22; });
+  fs.forEach((f, i) => { if (f.type === 'password') ws.getColumn(i + 1).numFmt = '@'; });   // text format: a password such as 007 or 1E5 stays as typed
+  if (fs.some((f) => f.type === 'password')) {
+    const notes = wb.addWorksheet('Notes');
+    ['Password columns are imported too. They are encrypted when saved and are never shown on the import preview.',
+      'Keep this file safe while it holds passwords, and delete it after the import.',
+      'Leave a password cell empty to keep the password a record already has.',
+      'Format password columns as Text in Excel, so numbers keep their leading zeros.'].forEach((t) => notes.addRow([t]));
+    notes.getColumn(1).width = 110;
+  }
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${req.page.slug}-template.xlsx"`);
   await wb.xlsx.write(res); res.end();
@@ -348,29 +361,53 @@ function cellText(cell) {
   return String(v).trim();
 }
 
-/** Parse the first sheet into plan rows: create / merge / error. Nothing is written. */
+/** A password cell as typed: spaces are part of it, an empty cell means "leave the password alone". */
+function cellPassword(cell) {
+  const v = cell && cell.value;
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) throw bad('A password cell was read as a date. Format the password column as Text in Excel.');
+  const s = typeof v === 'string' ? v : typeof v === 'object' ? String(v.text ?? v.result ?? (v.richText ? v.richText.map((r) => r.text).join('') : '')) : String(v);
+  return s.trim() === '' ? '' : s;
+}
+const PASSWORD_MAX = 1000;
+const sameSecret = (enc, plain) => { try { return decrypt(enc) === plain; } catch { return false; } };
+
+/**
+ * Parse the first sheet into plan rows: create / merge / error. Nothing is written. A row's passwords are kept apart (`passwords`, plain text, in memory
+ * for this request only) from its other values (`data`): they are encrypted by pick() when the row is saved, and never leave in a response.
+ */
 async function planImport(page, buffer) {
   const wb = new ExcelJS.Workbook();
   try { await wb.xlsx.load(buffer); } catch { throw bad('Could not read the workbook - is it a valid .xlsx file?'); }
   const ws = wb.worksheets[0];
   if (!ws) throw bad('The workbook has no sheets');
   if (ws.rowCount > 5001) throw bad('Imports are limited to 5000 rows');
-  const fs = plainFields(page); const lookup = new Map();
+  const fs = importFields(page); const lookup = new Map();
   for (const f of fs) { lookup.set(norm(f.label), f); lookup.set(norm(f.key), f); }
   const colMap = {};
   ws.getRow(1).eachCell((cell, n) => { const f = lookup.get(norm(cellText(cell).replace(/\*$/, ''))); if (f) colMap[n] = f; });
   if (!Object.keys(colMap).length) throw bad('No column heading matched a field on this page. Download the template for the expected headings.');
-  const missing = fs.filter((f) => f.required && !Object.values(colMap).includes(f)).map((f) => f.label);
+  // A required password column is not demanded of the sheet: an update to records that already have their password needs none. A new row without one fails on its own.
+  const missing = fs.filter((f) => f.required && f.type !== 'password' && !Object.values(colMap).includes(f)).map((f) => f.label);
   if (missing.length) throw bad(`The sheet is missing required column(s): ${missing.join(', ')}`);
 
   const rk = roleKeys(page); const uniqueKeys = fs.filter((f) => f.unique).map((f) => f.key);
   const plan = []; const seen = new Set();
   for (let r = 2; r <= ws.rowCount; r++) {
-    const row = ws.getRow(r); const raw = {};
-    for (const [n, f] of Object.entries(colMap)) { const t = f.type === 'date' && row.getCell(+n).value instanceof Date ? row.getCell(+n).value : cellText(row.getCell(+n)); if (t !== '') raw[f.key] = t; }
-    if (!Object.keys(raw).length) continue;
+    const row = ws.getRow(r); const raw = {}; const typedPw = [];
+    for (const [n, f] of Object.entries(colMap)) {
+      if (f.type === 'password') { typedPw.push([f, row.getCell(+n)]); continue; }
+      const t = f.type === 'date' && row.getCell(+n).value instanceof Date ? row.getCell(+n).value : cellText(row.getCell(+n)); if (t !== '') raw[f.key] = t;
+    }
     try {
-      const { data } = pick(page, raw);
+      const passwords = {};
+      for (const [f, cell] of typedPw) {
+        const pw = cellPassword(cell); if (pw === '') continue;
+        if (pw.length > PASSWORD_MAX) throw bad(`${f.label} is too long (at most ${PASSWORD_MAX} characters)`);
+        passwords[f.key] = pw;
+      }
+      if (!Object.keys(raw).length && !Object.keys(passwords).length) continue;   // an empty row
+      const { data, secrets } = pick(page, { ...raw, ...passwords });
       let existing = null;
       if (rk.asset_tag && data[rk.asset_tag]) existing = (await db.query('SELECT * FROM inventory_records WHERE page_id = $1 AND asset_tag = $2 AND is_deleted = FALSE LIMIT 1', [page.id, data[rk.asset_tag]])).rows[0];
       if (!existing && rk.mac && data[rk.mac]) existing = (await db.query('SELECT * FROM inventory_records WHERE page_id = $1 AND upper(mac_address) = $2 AND is_deleted = FALSE LIMIT 1', [page.id, data[rk.mac]])).rows[0];
@@ -379,14 +416,16 @@ async function planImport(page, buffer) {
       const identity = existing ? [`id:${existing.id}`] : [rk.mac && data[rk.mac], rk.asset_tag && data[rk.asset_tag], ...uniqueKeys.map((k) => data[k])].filter(Boolean).map((v) => `v:${v}`);
       if (identity.some((k) => seen.has(k))) throw bad('Duplicate of an earlier row in this file');
       identity.forEach((k) => seen.add(k));
-      const merged = { ...(existing ? existing.data : {}), ...data }; const mergedSecrets = { ...(existing ? existing.secrets : {}) };
+      const merged = { ...(existing ? existing.data : {}), ...data }; const mergedSecrets = { ...(existing ? existing.secrets : {}), ...secrets };
       finalize(page, merged, mergedSecrets);
       const cols = promote(page, merged);
       await validateTag(cols.department, cols.asset_tag);
       await assertGlobalUnique(db, existing && existing.id, cols); await assertFieldUnique(db, page, existing && existing.id, merged);
       const changes = existing ? Object.keys(data).filter((k) => JSON.stringify(existing.data[k]) !== JSON.stringify(data[k])).map((k) => ({ field: k, from: existing.data[k] ?? null, to: data[k] })) : [];
-      plan.push({ row: r, action: existing ? 'merge' : 'create', id: existing ? existing.id : null, data, changes });
-    } catch (e) { plan.push({ row: r, action: 'error', errors: [e.message], data: raw }); }
+      // A password is only ever shown as "(set)" / "(new password)": the preview says that one changes, never what it is.
+      if (existing) for (const k of Object.keys(passwords)) if (!existing.secrets[k] || !sameSecret(existing.secrets[k], passwords[k])) changes.push({ field: k, from: existing.secrets[k] ? '(set)' : null, to: '(new password)' });
+      plan.push({ row: r, action: existing ? 'merge' : 'create', id: existing ? existing.id : null, data, passwords, changes });
+    } catch (e) { plan.push({ row: r, action: 'error', errors: [e.message], data: raw, passwords: {} }); }
   }
   return plan;
 }
@@ -395,6 +434,8 @@ exports.importXlsx = async (req, res) => {
   if (!req.file) throw bad('Attach an .xlsx file in the "file" field');
   const page = req.page; const plan = await planImport(page, req.file.buffer);
   const summary = { create: 0, merge: 0, error: 0 }; plan.forEach((p) => { summary[p.action] += 1; });
+  const withPw = (list) => list.filter((p) => p.action !== 'error' && Object.keys(p.passwords).length).length;   // rows that bring a password
+  summary.passwords = withPw(plan);
   const rk = roleKeys(page);
   if (req.query.mode !== 'commit') {
     return res.json({ mode: 'preview', summary, rows: plan.map((p) => ({ row: p.row, action: p.action, changes: p.changes, errors: p.errors,
@@ -406,13 +447,14 @@ exports.importXlsx = async (req, res) => {
   await db.withTx(async (c) => {
     for (const p of plan) {
       if (!allowed.has(p.action)) continue;
-      if (p.action === 'create') { saved.push(await insertRecord(c, page, p.data, req.user)); created++; }
-      if (p.action === 'merge') { saved.push((await updateRecord(c, page, p.id, p.data, req.user)).after); merged++; }
+      if (p.action === 'create') { saved.push(await insertRecord(c, page, { ...p.data, ...p.passwords }, req.user)); created++; }
+      if (p.action === 'merge') { saved.push((await updateRecord(c, page, p.id, { ...p.data, ...p.passwords }, req.user)).after); merged++; }
     }
   });
   for (const row of saved) await registerDiscovery.sync(req, page, row);   // ESXi / Proxmox rows go to Migration & Discovery
-  audit(req, 'import', `page:${page.slug}`, null, { created, merged, skipped: summary.error });
-  res.json({ mode: 'commit', created, merged, skipped: summary.error });
+  const passwords = withPw(plan.filter((p) => allowed.has(p.action)));
+  audit(req, 'import', `page:${page.slug}`, null, { created, merged, skipped: summary.error, passwords });   // a count only: no password is ever logged
+  res.json({ mode: 'commit', created, merged, skipped: summary.error, passwords });
 };
 
 // ----------------------------------------------------------------------------------- "view" pages (e.g. All records)

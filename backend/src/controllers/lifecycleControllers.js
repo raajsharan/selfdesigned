@@ -48,11 +48,33 @@ exports.recycleRestore = async (req, res) => {
   res.json({ ok: true });
 };
 
+/** Delete records of the recycle bin for good, with the agent-status rows kept for them. Resolves to the { id, slug } that were really deleted. */
+async function purgeRecords(rows) {
+  if (!rows.length) return [];
+  return db.withTx(async (c) => {
+    const del = (await c.query('DELETE FROM inventory_records WHERE id = ANY($1::bigint[]) AND is_deleted = TRUE RETURNING id', [rows.map((r) => r.id)])).rows;   // a record restored meanwhile is not touched
+    const gone = new Set(del.map((r) => String(r.id))); const done = rows.filter((r) => gone.has(String(r.id)));
+    for (const t of ['nessus_status', 'me_agent_status']) {
+      await c.query(`DELETE FROM ${t} n USING unnest($1::text[], $2::bigint[]) AS x(source, asset_id) WHERE n.source = x.source AND n.asset_id = x.asset_id`, [done.map((r) => r.slug), done.map((r) => r.id)]);
+    }
+    return done;
+  });
+}
+
 exports.recyclePurge = async (req, res) => {
   const r = await deletedRecord(req);
-  await db.query('DELETE FROM inventory_records WHERE id = $1 AND is_deleted = TRUE', [r.id]);
-  audit(req, 'purge', `page:${r.slug}`, r.id);
+  const done = await purgeRecords([{ id: r.id, slug: r.slug }]);
+  done.forEach((x) => audit(req, 'purge', `page:${x.slug}`, x.id));
   res.json({ ok: true });
+};
+
+/** Delete the chosen records of the recycle bin for good. Records on a page this user cannot open are left alone and counted as skipped. */
+exports.recyclePurgeMany = async (req, res) => {
+  const ids = [...new Set(req.body.ids.map(Number))];
+  const { rows } = await db.query('SELECT r.id, p.slug FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id WHERE r.id = ANY($1::bigint[]) AND r.is_deleted = TRUE', [ids]);
+  const done = await purgeRecords(rows.filter((r) => req.user.pages.has(pageKey(r.slug))));
+  done.forEach((x) => audit(req, 'purge', `page:${x.slug}`, x.id));
+  res.json({ ok: true, purged: done.length, skipped: ids.length - done.length });
 };
 
 exports.search = async (req, res) => {
