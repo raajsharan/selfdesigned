@@ -148,6 +148,7 @@ api.get('/software-status/jobs/:jobId/log', ...mePage, adminOnly, h(meDeploy.job
 const esxiPage = [auth, requirePageAccess('esxi-utilization')];
 api.get('/esxi-utilization', ...esxiPage, h(require('../controllers/esxiUtilizationController').get));
 api.get('/esxi-utilization/csv', ...esxiPage, h(require('../controllers/esxiUtilizationController').csv));
+api.post('/esxi-utilization/refresh', strict, ...esxiPage, h(require('../controllers/esxiUtilizationController').refresh));   // registers missing ESXi records and discovers every VMware server (write access)
 
 // ---- MAC -> IP mapping files (read by the MAC lookup tab; managed here)
 const macPage = [auth, requirePageAccess('admin-mac-mapping')];

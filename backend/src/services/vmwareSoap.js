@@ -143,8 +143,9 @@ async function fetchInventory(server, password) {
     });
     const hosts = hostObjs.map((h) => ({ moid: h.moid, name: h.props.name ? h.props.name.text : h.moid,
       state: (h.props['runtime.connectionState'] && h.props['runtime.connectionState'].text) || (h.props['runtime.powerState'] && h.props['runtime.powerState'].text) || null, cluster: null, datacenter }));
-    let hostStats = []; try { hostStats = await collectHostStats(ctx); } catch { /* capacity is optional: the inventory above is what matters */ }
-    return { vms, hosts, hostStats, about: ctx.fullName };
+    // Capacity is optional (the inventory above is what matters), but why it is missing is kept so ESXi Utilization can say so.
+    let hostStats = []; let hostStatsError = null; try { hostStats = await collectHostStats(ctx); } catch (e) { hostStatsError = String(e.message).slice(0, 200); }
+    return { vms, hosts, hostStats, hostStatsError, about: ctx.fullName };
   } finally { await close(ctx); }
 }
 

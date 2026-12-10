@@ -100,7 +100,7 @@ async function discover(serverId) {
   const server = rows[0];
   if (!server) throw new Error('Server not found');
   try {
-    const { vms, hosts, hostStats = [] } = await fetchInventory(server);
+    const { vms, hosts, hostStats = [], hostStatsError = null } = await fetchInventory(server);
     await db.withTx(async (c) => {
       for (const v of vms) {
         await c.query(
@@ -125,10 +125,11 @@ async function discover(serverId) {
              mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now()`,
           [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || [])]);
       }
-      await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL WHERE id = $1', [serverId]);
+      await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL, stats_error = $2 WHERE id = $1', [serverId, hostStatsError]);
     });
     try { await require('../controllers/macMappingController').fillVmIps('vmware_vms', serverId); } catch (e) { console.error('[vmware] MAC mapping fill failed:', e.message); }
-    return { server: server.name, vms: vms.length, hosts: hosts.length };
+    const withCapacity = hostStats.filter((s) => s.cpu_mhz_total !== null || s.mem_mb_total !== null || (s.datastores || []).length).length;
+    return { server: server.name, vms: vms.length, hosts: hosts.length, hosts_with_capacity: withCapacity, ...(hostStatsError ? { capacity_error: hostStatsError } : {}) };
   } catch (e) {
     await db.query('UPDATE vmware_servers SET last_error = $2 WHERE id = $1', [serverId, String(e.message).slice(0, 500)]);
     throw e;

@@ -80,3 +80,6 @@ ALTER TABLE vmware_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);
 
 -- Total size of the VM's virtual disks (GB), added to inventory records with the other VM details.
 ALTER TABLE vmware_vms ADD COLUMN IF NOT EXISTS disk_gb NUMERIC(12,1);
+
+-- Why the capacity and usage of a server's hosts could not be read at the last discovery (the inventory itself was read fine), shown on ESXi Utilization.
+ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS stats_error TEXT;
