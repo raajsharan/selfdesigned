@@ -6,7 +6,7 @@ import { pager } from '../utils/pager';
 
 /**
  * Generic list + add/edit modal for simple admin resources.
- * fields: [{ name, label, type: 'text'|'number'|'bool'|'select'|'password', required, options, help, createOnly }]
+ * fields: [{ name, label, type: 'text'|'number'|'bool'|'select'|'tags'|'password', required, options, help, createOnly }]
  * createOnly: shown read-only when editing and not sent on update.
  */
 export default function CrudTable({ path, listPath, fields, columns, createLabel = 'Add', canEdit = true, rowKey = 'id', extraActions, transform }) {
@@ -22,9 +22,17 @@ export default function CrudTable({ path, listPath, fields, columns, createLabel
   }, [path, listPath, message]);
   useEffect(() => { load(); }, [load]);
 
-  const open = (row) => { setEditing(row || {}); form.resetFields(); form.setFieldsValue(row ? { ...row } : Object.fromEntries(fields.filter((f) => f.default !== undefined).map((f) => [f.name, f.default]))); };
+  // A 'tags' field holds several values in one comma-separated text column: a list in the form, the joined text on the wire.
+  const tagList = (s) => (Array.isArray(s) ? s : String(s ?? '').split(',').map((x) => x.trim()).filter(Boolean));
+  const open = (row) => {
+    setEditing(row || {}); form.resetFields();
+    const start = row ? { ...row } : Object.fromEntries(fields.filter((f) => f.default !== undefined).map((f) => [f.name, f.default]));
+    for (const f of fields) if (f.type === 'tags') start[f.name] = tagList(start[f.name]);
+    form.setFieldsValue(start);
+  };
   const save = async () => {
     const v = await form.validateFields();
+    for (const f of fields) if (f.type === 'tags') v[f.name] = tagList(v[f.name]).join(', ');
     try {
       if (editing[rowKey]) {
         for (const f of fields) if (f.createOnly) delete v[f.name];   // the API refuses to change these once created
@@ -50,6 +58,7 @@ export default function CrudTable({ path, listPath, fields, columns, createLabel
               rules={[{ required: f.required && !(f.type === 'password' && editing?.[rowKey]), message: `${f.label} is required` }]}>
               {f.type === 'number' ? <InputNumber style={{ width: '100%' }} min={0} />
                 : f.type === 'bool' ? <Switch />
+                : f.type === 'tags' ? <Select mode="tags" tokenSeparators={[',']} placeholder={f.placeholder} options={(f.options || []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o))} />
                 : f.type === 'select' ? <Select options={(f.options || []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o))} showSearch />
                 : f.type === 'password' ? <Input.Password autoComplete="new-password" placeholder={editing?.[rowKey] ? 'Leave blank to keep the current value' : ''} />
                 : <Input maxLength={f.max || 255} disabled={f.createOnly && !!editing?.[rowKey]} />}

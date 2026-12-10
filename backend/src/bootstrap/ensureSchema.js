@@ -15,10 +15,10 @@ const DEFAULT_DROPDOWNS = {
 
 // Starter OS versions, each linked to its OS type through parent_value (editable in Dropdown Master).
 const DEFAULT_OS_VERSIONS = {
-  'Windows':     ['Windows Server 2012 R2', 'Windows Server 2016', 'Windows Server 2019', 'Windows Server 2022', 'Windows Server 2025', 'Windows 10', 'Windows 11'],
+  'Windows, Hyper-V': ['Windows Server 2012 R2', 'Windows Server 2016', 'Windows Server 2019', 'Windows Server 2022', 'Windows Server 2025'],   // a value can have several parents
+  'Windows':     ['Windows 10', 'Windows 11'],
   'Linux':       ['Ubuntu 20.04', 'Ubuntu 22.04', 'Ubuntu 24.04', 'RHEL 8', 'RHEL 9', 'CentOS 7', 'Debian 11', 'Debian 12', 'Rocky Linux 9'],
   'VMware ESXi': ['ESXi 6.7', 'ESXi 7.0', 'ESXi 8.0'],
-  'Hyper-V':     ['Windows Server 2016', 'Windows Server 2019', 'Windows Server 2022', 'Windows Server 2025'],
   'Proxmox VE':  ['Proxmox VE 7', 'Proxmox VE 8', 'Proxmox VE 9'],
 };
 

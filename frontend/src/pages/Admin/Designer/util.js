@@ -49,7 +49,7 @@ export function placeOnForm(config, fields) {
 
 /** For a Dropdown Master list whose values are linked to another list (parent value), the parent list's name: os_version -> os_type. */
 export function parentCategory(category, dropdowns) {
-  const parents = Object.values((dropdowns.$parents || {})[category] || {}); if (!parents.length) return null;
+  const parents = Object.values((dropdowns.$parents || {})[category] || {}).flat(); if (!parents.length) return null;
   const want = new Set(parents);
   return Object.keys(dropdowns).filter((k) => k !== '$parents' && k !== category).find((k) => [...want].every((v) => (dropdowns[k] || []).includes(v))) || null;
 }

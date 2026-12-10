@@ -18,7 +18,7 @@ export const optionsOf = (f, dropdowns, parentValue) => {
   let list = f.options?.length ? f.options : dropdowns[f.optionsCategory] || [];
   if (f.dependsOn && f.optionsCategory) {
     const links = dropdowns.$parents?.[f.optionsCategory] || {};
-    list = parentValue ? list.filter((o) => links[o] === parentValue) : [];
+    list = parentValue ? list.filter((o) => [].concat(links[o] || []).includes(parentValue)) : [];   // a value can have several parents
   }
   return list.map((o) => ({ value: o, label: o }));
 };

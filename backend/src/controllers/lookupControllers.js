@@ -5,6 +5,7 @@ const { getSetting, setSetting } = require('../services/settingsService');
 const teams = require('../services/teamsNotificationService');
 const { audit } = require('../services/auditService');
 const { bad } = require('../utils/httpError');
+const { parentList, parentText } = require('../utils/dropdownParents');
 
 const tagRangeCrud = simpleCrud({ table: 'department_tag_ranges', entity: 'tag_range', cols: ['department', 'range_start', 'range_end', 'pad', 'sort_order', 'is_active'],
   orderBy: 'sort_order, department', label: (r) => r.department });
@@ -20,7 +21,12 @@ exports.tagRanges = { ...tagRangeCrud, list: async (req, res) => {
 } };
 const dropdownCrud = simpleCrud({ table: 'dropdown_values', entity: 'dropdown', cols: ['category', 'value', 'sort_order', 'parent_value'],
   orderBy: 'category, sort_order, value', label: (r) => `${r.category}: ${r.value}` });
-exports.dropdownCrud = dropdownCrud;
+// The parent value may list several parents ("Windows, Hyper-V"): stored normalised, so the lists in the forms can rely on the format.
+const withParents = (fn) => (req, res, next) => {
+  if (req.body && req.body.parent_value !== undefined) req.body.parent_value = parentText(req.body.parent_value);
+  return fn(req, res, next);
+};
+exports.dropdownCrud = { ...dropdownCrud, create: withParents(dropdownCrud.create), update: withParents(dropdownCrud.update) };
 /** Delete a whole list (every value of one category). Choice-list fields that point at it simply show no options afterwards. */
 exports.dropdownCategoryRemove = async (req, res) => {
   const { rows } = await db.query('DELETE FROM dropdown_values WHERE category = $1 RETURNING id', [req.params.name]);
@@ -30,15 +36,16 @@ exports.dropdownCategoryRemove = async (req, res) => {
 };
 
 /**
- * { category: [values], $parents: { category: { value: parentValue } } } for forms; every logged-in user may read it.
- * "$parents" only lists values that belong to a value of another list (dependent dropdowns).
+ * { category: [values], $parents: { category: { value: [parent, ...] } } } for forms; every logged-in user may read it.
+ * "$parents" only lists values that belong to one or more values of another list (dependent dropdowns).
  */
 exports.dropdownsMap = async (req, res) => {
   const { rows } = await db.query('SELECT category, value, parent_value FROM dropdown_values ORDER BY category, sort_order, value');
   const out = {}; const parents = {};
   rows.forEach((r) => {
     (out[r.category] ||= []).push(r.value);
-    if (r.parent_value) (parents[r.category] ||= {})[r.value] = r.parent_value;
+    const list = parentList(r.parent_value);
+    if (list.length) (parents[r.category] ||= {})[r.value] = list;
   });
   out.$parents = parents;
   const models = require('./serverModelController');

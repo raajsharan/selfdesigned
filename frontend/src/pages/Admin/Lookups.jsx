@@ -6,7 +6,7 @@ import CrudTable from '../../components/CrudTable';
 import PageHeader from '../../components/PageHeader';
 
 export function Dropdowns() {
-  const { message } = App.useApp(); const [cat, setCat] = useState(); const [cats, setCats] = useState([]); const [ver, setVer] = useState(0);
+  const { message } = App.useApp(); const [cat, setCat] = useState(); const [cats, setCats] = useState([]); const [vals, setVals] = useState([]); const [ver, setVer] = useState(0);
   const delCategory = () => api.delete(`/dropdowns/category/${cat}`)
     .then((r) => { message.success(`Deleted the “${cat}” list (${r.data.deleted} values)`); setCat(undefined); setVer((v) => v + 1); })
     .catch((e) => message.error(errMsg(e)));
@@ -17,13 +17,13 @@ export function Dropdowns() {
         {cat && <Popconfirm title={`Delete the whole “${cat}” list?`} description="Every value in it is removed. Choice-list fields that use it will have no options." okText="Delete list" okButtonProps={{ danger: true }} onConfirm={delCategory}>
           <Button danger icon={<DeleteOutlined />}>Delete category</Button></Popconfirm>}</div>
       <CrudTable path="/dropdowns" listPath="/dropdowns/all" createLabel="Add value" key={`${cat || 'all'}-${ver}`}
-        transform={(rows) => { setCats([...new Set(rows.map((r) => r.category))].sort()); return rows.filter((r) => !cat || r.category === cat); }}
+        transform={(rows) => { setCats([...new Set(rows.map((r) => r.category))].sort()); setVals([...new Set(rows.map((r) => r.value))].sort()); return rows.filter((r) => !cat || r.category === cat); }}
         fields={[{ name: 'category', label: 'Category', required: true, default: cat, help: 'Lower-case letters and underscores, for example rack_location. A new name creates a new list.' },
           { name: 'value', label: 'Value', required: true },
-          { name: 'parent_value', label: 'Parent value (optional)', help: 'Links this value to a value in another list, e.g. category os_version, value “Windows Server 2019”, parent “Windows”. A field set to “depend on” the other field then shows only the matching values.' },
+          { name: 'parent_value', label: 'Parent values (optional)', type: 'tags', options: vals, placeholder: 'Pick or type one or more', help: 'Links this value to values in another list, e.g. category os_version, value “Windows Server 2022”, parents “Windows” and “Hyper-V”. A field set to “depend on” the other field then shows this value for each of its parents. A parent value cannot contain a comma.' },
           { name: 'sort_order', label: 'Sort order', type: 'number', default: 0 }]}
         columns={[{ title: 'Category', dataIndex: 'category', render: (v) => <Tag>{v}</Tag> }, { title: 'Value', dataIndex: 'value' },
-          { title: 'Parent value', dataIndex: 'parent_value', render: (v) => v || '-' }, { title: 'Order', dataIndex: 'sort_order', width: 80 }]} />
+          { title: 'Parent values', dataIndex: 'parent_value', render: (v) => { const ps = String(v || '').split(',').map((x) => x.trim()).filter(Boolean); return ps.length ? ps.map((p) => <Tag key={p}>{p}</Tag>) : '-'; } }, { title: 'Order', dataIndex: 'sort_order', width: 80 }]} />
     </div>
   );
 }

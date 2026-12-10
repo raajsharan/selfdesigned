@@ -46,7 +46,7 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
   }, [open, vm, form, targets, type, message, fillTag]);
 
   const opts = (k) => (dd[k] || []).map((v) => ({ value: v, label: v }));
-  const osVersions = useMemo(() => { const t = form.getFieldValue('os_type'); const parents = dd.$parents?.os_version || {}; const all = dd.os_version || []; const mine = all.filter((v) => !parents[v] || !t || String(parents[v]).toLowerCase() === String(t).toLowerCase()); return (mine.length ? mine : all).map((v) => ({ value: v })); }, [dd, form, open, info]); // eslint-disable-line react-hooks/exhaustive-deps
+  const osVersions = useMemo(() => { const t = form.getFieldValue('os_type'); const parents = dd.$parents?.os_version || {}; const all = dd.os_version || []; const mine = all.filter((v) => { const ps = [].concat(parents[v] || []); return !ps.length || !t || ps.some((p) => String(p).toLowerCase() === String(t).toLowerCase()); }); return (mine.length ? mine : all).map((v) => ({ value: v })); }, [dd, form, open, info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // One field of the dialog, as configured in Administration > Add-to-Inventory Fields.
   const control = (f) => {
