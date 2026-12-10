@@ -26,7 +26,7 @@ const SERVER_FIELDS = {
     { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
 const HOST_WORD = { vmware: 'Host', proxmox: 'Node', hyperv: 'Hyper-V host' };
-const RECORD_RULE = { vmware: 'OS Type VMware ESXi or vCenter', proxmox: 'OS Type Proxmox', hyperv: 'OS Type Windows and OS Version Hyper-V (on Virtual Env. Records)' };
+const RECORD_RULE = { vmware: 'OS Type VMware ESXi or vCenter', proxmox: 'OS Type Proxmox', hyperv: 'OS Type Hyper-V (on Virtual Env. Records)' };
 const OFF_WORD = { vmware: 'Powered off', proxmox: 'Stopped', hyperv: 'Off' };
 /** "In inventory", with where it was found (the page, and whether it matched by MAC, IP or name) so it can be looked up there. */
 function InvTag({ r }) {

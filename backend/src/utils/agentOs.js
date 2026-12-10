@@ -17,7 +17,7 @@ function agentOs(osType, ...where) {
   if (APPLIANCE.test(s) || where.some((w) => APPLIANCE.test(String(w || '')))) return null;
   if (/photon/i.test(s)) return 'linux';
   if (HYPERVISOR.test(s)) return null;
-  return /windows/i.test(s) ? 'windows' : 'linux';
+  return /windows|\bhyper-?v\b/i.test(s) ? 'windows' : 'linux';   // a Hyper-V host is a Windows Server: the agents go on it
 }
 
 /** slug -> title of every page, for the lists that only have a record's page slug. */

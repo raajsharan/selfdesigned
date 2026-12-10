@@ -1,5 +1,5 @@
 // Registers a hypervisor for discovery when an inventory record says it is one: OS Type "VMware ESXi" / "VMware vCenter" goes to
-// Migration & Discovery > VMware Discovery, "Proxmox" to Proxmox Discovery, and OS Type Windows with OS Version Hyper-V to Windows Hypervisor,
+// Migration & Discovery > VMware Discovery, "Proxmox" to Proxmox Discovery, and OS Type "Hyper-V" (or Windows with OS Version Hyper-V) to Windows Hypervisor,
 // each with the username and password saved on the record. Runs after the record is saved; it never fails the save.
 const db = require('../config/db');
 const { encrypt, decrypt } = require('../utils/crypto');

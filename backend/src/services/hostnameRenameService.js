@@ -51,7 +51,7 @@ async function request(req, page, rec, opt, before) {
   const username = uf ? String(rec.data[uf.key] || '').trim() : ''; const enc = pf ? rec.secrets[pf.key] : null;
   const val = (role, col) => { const f = roleField(fields, role); const v = f ? rec.data[f.key] : undefined; return String(v ?? rec[col] ?? '').trim(); };
   const osType = val('os', 'os_type'); const ip = val('ip', 'ip_address');
-  const os = /windows/i.test(osType) ? 'windows' : (osType ? 'linux' : null);
+  const os = /windows|\bhyper-?v\b/i.test(osType) ? 'windows' : (osType ? 'linux' : null);   // a Hyper-V host is a Windows Server
   const hostname = val('hostname', 'hostname');
   const why = !os ? 'The record has no OS type, so the right method (Linux or Windows) is unknown.' : problem(ip, os, hostname, username, enc);
   if (why) return { rename_skipped: why };
