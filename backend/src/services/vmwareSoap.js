@@ -108,6 +108,15 @@ async function collectHostStats(ctx) {
   });
 }
 
+/** Name and connection state of every host: [{ host: moid, name, connection_state }]. The fallback when a vCenter's REST host list cannot be read. Read-only. */
+async function fetchHostList(server, password) {
+  const ctx = await open(server, password);
+  try {
+    return (await retrieve(ctx, 'HostSystem', ['name', 'runtime.connectionState'])).map((h) => ({ host: h.moid, name: h.props.name ? h.props.name.text : h.moid,
+      connection_state: h.props['runtime.connectionState'] ? h.props['runtime.connectionState'].text : null }));
+  } finally { await close(ctx); }
+}
+
 /** Host capacity / usage only (used for a vCenter that was read through REST). Read-only. */
 async function fetchHostStats(server, password) {
   const ctx = await open(server, password);
@@ -152,4 +161,4 @@ async function fetchInventory(server, password) {
 /** Sign in and out only. Resolves to the product name, e.g. "VMware ESXi 6.7.0 build-14320388". */
 async function test(server, password) { const ctx = await open(server, password); const name = ctx.fullName; await close(ctx); return name; }
 
-module.exports = { fetchInventory, fetchHostStats, test, esc, unesc, diskGb };
+module.exports = { fetchInventory, fetchHostStats, fetchHostList, test, esc, unesc, diskGb };

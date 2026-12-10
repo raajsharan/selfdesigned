@@ -52,7 +52,13 @@ async function fetchInventory(server) {
 async function fetchRest(server) {
   const s = await openSession(server);
   try {
-    const hostsRaw = (await apiGet(s, '/api/vcenter/host', true)) || [];
+    // The host list. A failed call used to look like "no hosts": its reason is kept, and the SOAP interface (same login) is tried before giving up.
+    let hostsRaw = []; let hostListError = null;
+    try { hostsRaw = (await apiGet(s, '/api/vcenter/host')) || []; } catch (e) { hostListError = String(e.message).slice(0, 160); }
+    if (hostListError) {
+      try { hostsRaw = await soap.fetchHostList(server, decrypt(server.password_encrypted)); hostListError = null; }
+      catch (e) { hostListError = `${hostListError}; the SOAP interface failed too: ${String(e.message).slice(0, 120)}`; }
+    }
     const hostName = new Map(hostsRaw.map((h) => [h.host, h.name]));
     const folderName = new Map(((await apiGet(s, '/api/vcenter/folder', true)) || []).map((f) => [f.folder, f.name]));
 
@@ -88,19 +94,32 @@ async function fetchRest(server) {
       };
     });
     const hosts = hostsRaw.map((h) => ({ moid: h.host, name: h.name, state: h.connection_state || h.power_state || null, ...(hostPlace.get(h.host) || { cluster: null, datacenter: null }) }));
-    return { vms, hosts };
+    return { vms, hosts, hostListError };
   } finally {
     // Best-effort session cleanup.
     requestJson(`${s.base}${s.legacy ? '/rest/com/vmware/cis/session' : '/api/session'}`, { method: 'DELETE', headers: { 'vmware-api-session-id': s.token }, verifySsl: s.verifySsl }).catch(() => {});
   }
 }
 
-async function discover(serverId) {
+// One discovery per server at a time: a second request for a server that is being discovered (the first run a registration starts, a scheduler tick,
+// a manual run, a refresh) shares the running one instead of logging in and writing the same rows again.
+const running = new Map();
+function discover(serverId) {
+  const key = String(serverId);
+  if (running.has(key)) return running.get(key);
+  const p = discoverOnce(serverId).finally(() => running.delete(key));
+  running.set(key, p);
+  return p;
+}
+
+async function discoverOnce(serverId) {
   const { rows } = await db.query('SELECT * FROM vmware_servers WHERE id = $1', [serverId]);
   const server = rows[0];
   if (!server) throw new Error('Server not found');
   try {
-    const { vms, hosts, hostStats = [], hostStatsError = null } = await fetchInventory(server);
+    const { vms, hosts, hostStats = [], hostStatsError = null, hostListError = null } = await fetchInventory(server);
+    // What could not be read, in words (shown on ESXi Utilization): the host list, and the capacity and usage of the hosts.
+    const readNote = [hostListError && `The host list could not be read: ${hostListError}.`, hostStatsError && `Capacity could not be read: ${hostStatsError}`].filter(Boolean).join(' ') || null;
     await db.withTx(async (c) => {
       for (const v of vms) {
         await c.query(
@@ -125,11 +144,11 @@ async function discover(serverId) {
              mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now()`,
           [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || [])]);
       }
-      await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL, stats_error = $2 WHERE id = $1', [serverId, hostStatsError]);
+      await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL, stats_error = $2 WHERE id = $1', [serverId, readNote]);
     });
     try { await require('../controllers/macMappingController').fillVmIps('vmware_vms', serverId); } catch (e) { console.error('[vmware] MAC mapping fill failed:', e.message); }
     const withCapacity = hostStats.filter((s) => s.cpu_mhz_total !== null || s.mem_mb_total !== null || (s.datastores || []).length).length;
-    return { server: server.name, vms: vms.length, hosts: hosts.length, hosts_with_capacity: withCapacity, ...(hostStatsError ? { capacity_error: hostStatsError } : {}) };
+    return { server: server.name, vms: vms.length, hosts: hosts.length, hosts_with_capacity: withCapacity, ...(readNote ? { capacity_error: readNote } : {}) };
   } catch (e) {
     await db.query('UPDATE vmware_servers SET last_error = $2 WHERE id = $1', [serverId, String(e.message).slice(0, 500)]);
     throw e;

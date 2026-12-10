@@ -2,7 +2,7 @@
 // matching inventory record. The page does the grouping and the percentages; this returns one row per host, the hosts that reported no capacity
 // included (flagged, with the reason), and how each VMware server stands, so a host that is missing can be traced to its server.
 const db = require('../config/db');
-const { pageKey } = require('../config/pages');
+const { loadHostRecords } = require('../utils/hostRecords');
 const { sendCsv } = require('../utils/csv');
 const { audit } = require('../services/auditService');
 const { forbidden, conflict } = require('../utils/httpError');
@@ -13,10 +13,16 @@ const per = (v, div, d) => (v === null || v === undefined ? null : round(v / div
 const shortName = require('../utils/shortName');
 const hasCapacity = (h) => !(h.cpu_mhz_total === null && h.mem_mb_total === null && !(h.datastores || []).length);
 
-/** Why a host has no capacity figures. */
-function whyNoCapacity(h) {
-  if (/disconnected|not.?responding/i.test(h.state || '')) return `The host is ${String(h.state).toLowerCase().replace(/_/g, ' ')}, so there are no capacity figures for it.`;
-  if (h.stats_error) return `Capacity could not be read from this server: ${h.stats_error}`;
+/** A vSphere connection / power state in words: "notResponding" and "NOT_RESPONDING" -> "not responding". */
+const stateText = (s) => String(s || '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+
+/**
+ * Why a host has no capacity figures. What the server said (it can hold addresses and fault text) goes only to users who may open VMware Discovery,
+ * the people who see that server's own error; the others get a plain sentence.
+ */
+function whyNoCapacity(h, detail) {
+  if (/disconnected|not.?responding/i.test(h.state || '')) return `The host is ${stateText(h.state)}, so there are no capacity figures for it.`;
+  if (h.stats_error) return detail ? h.stats_error : 'The capacity of this server\'s hosts could not be read at the last discovery. Someone who can open VMware Discovery can see why.';
   return 'The server did not report capacity for this host (the account may not be allowed to read host hardware and statistics).';
 }
 
@@ -25,8 +31,8 @@ function serverStatus(s, hosts, withCapacity) {
   if (!s.enabled) return { status: 'disabled', note: 'Switched off, so it is not discovered (usually because its login is missing). Open it on the VMware Discovery page, add the login and switch it on.' };
   if (s.last_error) return { status: 'error', note: s.last_error };
   if (!s.last_discovery_at) return { status: 'never', note: 'Not discovered yet. Run a refresh.' };
-  if (!hosts) return { status: 'no_hosts', note: 'The discovery finished but reported no ESXi hosts.' };
-  if (s.stats_error) return { status: 'partial', note: `Capacity could not be read: ${s.stats_error}` };
+  if (!hosts) return { status: 'no_hosts', note: s.stats_error ? `The discovery reported no ESXi hosts. ${s.stats_error}` : 'The discovery finished but reported no ESXi hosts.' };
+  if (s.stats_error) return { status: 'partial', note: s.stats_error };   // already a sentence: what could not be read, and why
   if (withCapacity < hosts) return { status: 'partial', note: `${hosts - withCapacity} of ${hosts} hosts did not report capacity.` };
   return { status: 'ok', note: null };
 }
@@ -41,28 +47,24 @@ async function load(req) {
      WHERE h.last_seen >= (SELECT MAX(h2.last_seen) FROM vmware_hosts h2 WHERE h2.server_id = h.server_id) - interval '1 day'   -- hosts that vanished from a server drop out
      ORDER BY lower(h.name)`)).rows;
 
-  // Department and location come from the inventory record of the host (matched on hostname / name, short name or IP address), on pages this user may open.
-  const recs = (await db.query(
-    `SELECT p.slug, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
-     WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE`)).rows.filter((r) => req.user.pages.has(pageKey(r.slug)));
-  const byName = new Map(); const byShort = new Map(); const byIp = new Map();
-  for (const r of recs) {
-    for (const n of [r.hostname, r.vm_name]) if (n) { byName.set(String(n).toLowerCase(), r); byShort.set(shortName(n), r); }
-    if (r.ip_address) byIp.set(r.ip_address, r);
-  }
-  const match = (h) => byName.get(String(h.name).toLowerCase()) || byIp.get(h.name) || byShort.get(shortName(h.name)) || (h.is_standalone_esxi ? byIp.get(h.server_host) || byName.get(String(h.server_host).toLowerCase()) : null) || null;
+  // Department, location, owner and IP come from the inventory record of the host, on pages this user may open. The record is found by the host's name, short
+  // name or IP address (a standalone ESXi server IS the host, so its address counts too); the "Virtual Env. Records" page wins, and it works even when that page's
+  // fields have no roles (the values are then read from the fields called Department, Location, Assigned User, IP Address ...). See utils/hostRecords.js.
+  const recs = await loadHostRecords(req.user);
+  const keysOf = (h) => [...new Set([String(h.name).toLowerCase(), shortName(h.name), ...(h.is_standalone_esxi ? [String(h.server_host).toLowerCase()] : [])])];
+  const seeWhy = req.user.pages.has('vmware');   // may see what a server said about a failed read
 
   const hosts = []; let withoutStats = 0; const perServer = new Map();
   for (const h of rows) {
     const has = hasCapacity(h); if (!has) withoutStats++;
     const c = perServer.get(h.server_id) || { hosts: 0, with_capacity: 0 }; c.hosts++; if (has) c.with_capacity++; perServer.set(h.server_id, c);
-    const rec = match(h);
+    const keys = keysOf(h); const rec = recs.find(keys);
     const ds = has ? (h.datastores || []).map((d) => ({ key: `${h.server_id}:${d.id}`, name: d.name, total_tb: round(d.capacity / TIB, 3), used_tb: round((d.capacity - (d.free || 0)) / TIB, 3) })) : [];
     hosts.push({
       key: `${h.server_id}:${h.moid}`, name: h.name, server: h.server_name, cluster: h.cluster, datacenter: h.datacenter, state: h.state, vms: h.vms,
-      department: (rec && rec.department) || 'Unassigned', location: (rec && rec.location) || 'Unknown', owner: (rec && rec.asset_owner) || 'Unassigned', in_inventory: !!rec,
-      ip: (rec && rec.ip_address) || (/^\d{1,3}(\.\d{1,3}){3}$/.test(h.name) ? h.name : null) || (h.is_standalone_esxi ? h.server_host : null),   // the record's IP, else the host's own address
-      has_stats: has, note: has ? null : whyNoCapacity(h),
+      department: (rec && recs.detail(rec, 'department')) || 'Unassigned', location: (rec && recs.detail(rec, 'location')) || 'Unknown', owner: (rec && recs.detail(rec, 'owner')) || 'Unassigned', in_inventory: !!rec, tried: rec ? null : keys,   // tried: what was looked for when no record was found
+      ip: (rec && recs.detail(rec, 'ip')) || (/^\d{1,3}(\.\d{1,3}){3}$/.test(h.name) ? h.name : null) || (h.is_standalone_esxi ? h.server_host : null),   // the record's IP, else the host's own address
+      has_stats: has, note: has ? null : whyNoCapacity(h, seeWhy),
       cpu_ghz_total: has ? per(h.cpu_mhz_total, 1000, 2) : null, cpu_ghz_used: has ? per(h.cpu_mhz_used, 1000, 2) : null,
       ram_gb_total: has ? per(h.mem_mb_total, 1024, 1) : null, ram_gb_used: has ? per(h.mem_mb_used, 1024, 1) : null,
       storage_tb_total: has ? round(ds.reduce((n, d) => n + d.total_tb, 0), 3) : null, storage_tb_used: has ? round(ds.reduce((n, d) => n + d.used_tb, 0), 3) : null, datastores: ds,
