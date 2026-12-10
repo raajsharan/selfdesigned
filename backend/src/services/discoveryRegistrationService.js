@@ -24,16 +24,18 @@ const kindOf = (os, version) => {
 
 // Pages often give their fields no role, so the record's promoted columns (os_type, ip_address ...) are empty: find the value by the field's label then.
 const label = (x) => String(x.label || x.key).trim();
-const valueOf = (page, rec, test) => {
-  const f = (page.config.fields || []).find((x) => x.type !== 'password' && x.type !== 'hostname_suggest' && test(x));
-  return f ? String((rec.data || {})[f.key] ?? '').trim() : '';
+// The first field that matches the tests in order of preference AND holds a value (an empty "Management IP" does not hide a filled "IP Address").
+const valueOf = (page, rec, ...tests) => {
+  const fields = (page.config.fields || []).filter((x) => x.type !== 'password' && x.type !== 'hostname_suggest');
+  for (const test of tests) {
+    for (const f of fields.filter(test)) { const v = String((rec.data || {})[f.key] ?? '').trim(); if (v) return v; }
+  }
+  return '';
 };
 const osTypeOf = (page, rec) => String(rec.os_type || '').trim()
-  || valueOf(page, rec, (x) => /^(os|os[\s_-]*type|operating[\s_-]*system([\s_-]*type)?|platform)$/i.test(label(x)))
-  || valueOf(page, rec, (x) => /(^|[^a-z0-9])os[\s_-]*type/i.test(label(x)));
+  || valueOf(page, rec, (x) => /^os[\s_-]*type$/i.test(label(x)), (x) => /^operating[\s_-]*system[\s_-]*type$/i.test(label(x)), (x) => /^(os|operating[\s_-]*system)$/i.test(label(x)), (x) => /(^|[^a-z0-9])os[\s_-]*type/i.test(label(x)));   // "Platform" is not an OS Type
 const ipOf = (page, rec) => String(rec.ip_address || '').trim()
-  || valueOf(page, rec, (x) => x.type === 'ip')
-  || valueOf(page, rec, (x) => /^(ip|ip[\s_-]*address|host[\s_-]*ip|server[\s_-]*ip|(mgmt|management)[\s_-]*ip)$/i.test(label(x)));
+  || valueOf(page, rec, (x) => /^(ip|ip[\s_-]*address)$/i.test(label(x)), (x) => /^(host[\s_-]*ip|server[\s_-]*ip|(mgmt|management)[\s_-]*ip)$/i.test(label(x)), (x) => x.type === 'ip');
 const nameOf = (page, rec) => String(rec.hostname || rec.vm_name || '').trim()
   || valueOf(page, rec, (x) => /^(host[\s_-]*name|server[\s_-]*name|vm[\s_-]*name|name|esxi[\s_-]*name)$/i.test(label(x)));
 /** The record's OS Version: the page's field that is called that (pages rarely give it a role; "BIOS Version" is not it). A page without such a field has no OS Version. */
@@ -60,12 +62,14 @@ async function freeName(table, base) {
 }
 
 /**
- * `rec` = the saved inventory_records row; `typed` = the password values sent in this very save ({ fieldKey: text }).
+ * `rec` = the saved inventory_records row; `typed` = the password values sent in this very save ({ fieldKey: text });
+ * `before` = the record as it was before this save (an update), so a change of address made by THIS save can be told from an old one.
  * Resolves to null (nothing to do) or { kind, action, id, message }.
- * The record's login is copied for a user who may view passwords (as for renaming a host), or when the password was typed in this same save: the
- * user knows it, so using it tells them nothing. A stored login is never sent to a new address on its own.
+ * Who may register: a user with write access to that discovery page (the same people who can add a server there). The record's login is copied for a
+ * user who may view passwords (as for renaming a host), or when the password was typed in this same save: the user knows it, so using it tells them
+ * nothing. A stored login is never sent to a new address unless this very save brought either the password or the address change.
  */
-async function sync(req, page, rec, typed = {}) {
+async function sync(req, page, rec, typed = {}, before = null) {
   const os = osTypeOf(page, rec);
   const kind = kindOf(os, osVersionOf(page, rec));
   const gone = !kind || rec.is_decommissioned || rec.is_deleted;
@@ -75,6 +79,7 @@ async function sync(req, page, rec, typed = {}) {
     return null;
   }
   const table = TABLE[kind]; const host = ipOf(page, rec);
+  if (!(req.user.canWrite && req.user.pages && req.user.pages.has(kind))) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: your role has no write access to that page. Someone who has can use "Add servers from existing records" there.` };
   if (!host) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: the record has no IP address.` };
   if (!validHost(host)) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: "${host.slice(0, 60)}" is not a usable host name or IP address (no loopback or link-local addresses).` };
 
@@ -95,6 +100,12 @@ async function sync(req, page, rec, typed = {}) {
   const discover = (id, name) => require(SERVICE[kind]).discover(id).catch((e) => console.warn(`[discovery] first run for ${name}: ${e.message}`));
 
   if (!found) {
+    // One Proxmox server reads its whole cluster: a node that a registered server already lists is not registered again (each would list every VM).
+    if (kind === 'proxmox') {
+      const node = nameOf(page, rec);
+      const covered = node && (await db.query('SELECT s.name FROM proxmox_servers s JOIN proxmox_vms v ON v.server_id = s.id WHERE lower(v.node) = lower($1) OR lower(v.node) = lower(split_part($1, \'.\', 1)) LIMIT 1', [node])).rows[0];
+      if (covered) return { kind, action: 'exists', message: `The node "${node}" is already covered by "${covered.name}" in ${LABEL[kind]} (one Proxmox server reads the whole cluster).` };
+    }
     const name = await freeName(table, nameOf(page, rec) || host); const err = why && `Login missing: ${why}, then enable the server here.`; const pwEnc = encrypt(password || NONE);
     const { rows } = kind === 'hyperv'
       ? await db.query('INSERT INTO hyperv_servers (name, host, username, password_encrypted, enabled, last_error, record_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [name, host, username, pwEnc, complete, err, rec.id])
@@ -109,26 +120,35 @@ async function sync(req, page, rec, typed = {}) {
   }
 
   // Registered earlier from this record: follow its IP address, and finish a login that was missing.
-  // The saved login only ever goes to the address it was saved with: a server whose login works is moved to the record's new address
-  // only together with the login from the record, never alone (and a Proxmox API token is never moved).
+  // The saved login only ever goes to the address it was saved with. A server whose login works is moved to the record's new address only
+  // together with the login from the record, and only when THIS save brought it: the password was typed in it, or the address was changed in it by
+  // a user who may view passwords. An address that was changed earlier (by anyone) and a later save by someone else never move it. A Proxmox API token is never moved.
   const sets = []; const v = [];
   const moved = found.host !== host; const incomplete = !found.enabled && loginMissing(found);
   const tokenLocked = !!(found.token_id && hasSecret(found.token_secret_encrypted));
+  const addressChangedNow = !!before && ipOf(page, before) !== host;
   const setHost = () => { v.push(host); sets.push(`host = $${v.length}`); };
   const setLogin = () => { v.push(username || found.username); sets.push(`username = $${v.length}`); v.push(encrypt(password)); sets.push(`password_encrypted = $${v.length}`); };
+  let message;
   if (incomplete && complete) { if (moved) setHost(); setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }
-  else if (moved && password && !tokenLocked) { setHost(); setLogin(); }
+  else if (moved && password && !tokenLocked && (typedPw || addressChangedNow)) { setHost(); setLogin(); }
   else if (moved && incomplete) setHost();   // nothing secret to protect yet
-  if (!sets.length) return moved ? { kind, action: 'unchanged', id: found.id, message: `The record's IP address changed, but "${found.name}" keeps its old address: its login is never sent to a new address on its own. Save the record again with the password typed in (or as a user who may view passwords), or change the server's address in ${LABEL[kind]}.` } : { kind, action: 'unchanged', id: found.id };
+  else if (typedPw && complete && !moved && !tokenLocked && !incomplete && (secretText(found.password_encrypted) !== typedPw || found.username !== username)) { setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }   // the password was typed again: the server follows it
+  if (!sets.length) {
+    if (moved) message = tokenLocked ? `The record's IP address changed, but "${found.name}" signs in with an API token, which is never sent to a new address on its own. Change its address in ${LABEL[kind]} > Servers and enter the token secret again.`
+      : `The record's IP address changed, but "${found.name}" keeps its old address: its saved login is only sent to a new address when the password is typed in the same save (or the address is changed by a user who may view passwords). Save the record again with the password typed in, or change the server's address in ${LABEL[kind]} > Servers.`;
+    else if (incomplete && !complete) message = `"${found.name}" is still disabled: ${why}.`;
+    return { kind, action: 'unchanged', id: found.id, ...(message ? { message } : {}) };
+  }
   v.push(found.id); await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${v.length}`, v);
   audit(req, 'update', `${kind}_server`, found.id, { name: found.name, source: 'inventory record' });
-  if (incomplete && complete) discover(found.id, found.name);
+  if (sets.includes('enabled = TRUE')) discover(found.id, found.name);
   return { kind, action: 'updated', id: found.id, message: `${LABEL[kind]} entry "${found.name}" updated from the record.` };
 }
 
 /** Never lets a problem here fail or slow the save: the record is already stored. */
-async function safeSync(req, page, rec, typed) {
-  try { return await sync(req, page, rec, typed || {}); } catch (e) { console.warn(`[discovery] could not register ${rec && rec.id}: ${e.message}`); return null; }
+async function safeSync(req, page, rec, typed, before) {
+  try { return await sync(req, page, rec, typed || {}, before || null); } catch (e) { console.warn(`[discovery] could not register ${rec && rec.id}: ${e.message}`); return null; }
 }
 
 /**
@@ -154,4 +174,4 @@ async function syncExisting(req, only) {
   return out;
 }
 
-module.exports = { sync: safeSync, kindOf, syncExisting, osTypeOf };
+module.exports = { sync: safeSync, kindOf, syncExisting, osTypeOf, ipOf };

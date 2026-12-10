@@ -178,10 +178,10 @@ export default function DiscoveryPage({ type, title, sub }) {
       const r = (await api.post(id ? `/${type}/discover/${id}` : `/${type}/discover`)).data.results;
       const bad = r.filter((x) => !x.ok);
       bad.length ? message.error(bad.map((b) => `${b.server || one || 'Server'}: ${b.error}`).join(' | ')) : message.success(one ? `Discovery finished for "${one}": ${r.reduce((a, x) => a + (x.vms || 0), 0)} VMs` : `Discovery finished: ${r.reduce((a, x) => a + (x.vms || 0), 0)} VMs from ${r.length} server(s)`);
-      t.reload(); loadTab(tab); api.get(`/${type}/servers`).then((x) => setServers(x.data));
+      t.reload(); loadTab(tab); api.get(`/${type}/servers`).then((x) => setServers(x.data)); setTableKey((k) => k + 1);
     } catch (e) { message.error(errMsg(e)); } finally { setRunning(false); }
   };
-  const [syncing, setSyncing] = useState(false);
+  const [syncing, setSyncing] = useState(false); const [tableKey, setTableKey] = useState(0);   // the Servers table loads its own rows: a new key reloads it
   // Add the hosts that are already in the inventory (saved before, or before their OS Type was found).
   const syncRecords = async () => {
     setSyncing(true);
@@ -189,7 +189,7 @@ export default function DiscoveryPage({ type, title, sub }) {
       const r = (await api.post(`/${type}/sync-records`)).data;
       const text = r.checked ? `${r.checked} host record(s) in the inventory: ${r.created} added, ${r.updated} updated, ${r.exists + r.unchanged} already here${r.skipped ? `, ${r.skipped} skipped` : ''}` : `No inventory record with ${RECORD_RULE[type]} was found.`;
       (r.notes || []).length ? message.warning(`${text}. ${r.notes.slice(0, 3).join(' | ')}`, 10) : message.success(text);
-      api.get(`/${type}/servers`).then((x) => setServers(x.data));
+      api.get(`/${type}/servers`).then((x) => setServers(x.data)); setTableKey((k) => k + 1);
     } catch (e) { message.error(errMsg(e)); } finally { setSyncing(false); }
   };
   const saveSched = async (patch) => { const n = { ...sched, ...patch }; setSched(n); try { setSched((await api.put(`/${type}/schedule`, n)).data); } catch (e) { message.error(errMsg(e)); } };
@@ -239,7 +239,7 @@ export default function DiscoveryPage({ type, title, sub }) {
         description={<>The IP address, username and password come from that record. A user who may not view passwords has to type the password in the same save; otherwise the server is added disabled. {canWrite && <Button size="small" loading={syncing} onClick={syncRecords}>Add servers from existing records</Button>}</>} />
       {sched && canWrite && <div className="toolbar"><Switch checked={sched.enabled} onChange={(v) => saveSched({ enabled: v })} /><span>Run discovery automatically every</span>
         <InputNumber min={15} max={10080} value={sched.interval_minutes} onChange={(v) => v && setSched({ ...sched, interval_minutes: v })} onBlur={() => saveSched({})} style={{ width: 90 }} /><span>minutes{sched.last_run ? ` (last run ${dayjs(sched.last_run).format('D MMM HH:mm')})` : ''}</span></div>}
-      <CrudTable path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}
+      <CrudTable key={tableKey} path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}
         transform={(rows) => { setServers(rows); return rows; }}
         columns={[{ title: 'Name', dataIndex: 'name' }, { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
           { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') }, { title: 'Last error', dataIndex: 'last_error', ellipsis: true, render: (v) => v ? <span style={{ color: '#cf1322' }}>{v}</span> : '-' }]}
