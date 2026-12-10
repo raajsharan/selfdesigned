@@ -315,3 +315,28 @@ body { -webkit-font-smoothing: antialiased; }
 .dx-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; background: rgba(255, 115, 71, .15); }
 .dx-pill.n { background: rgba(135, 107, 207, .18); }
 .dx-foot { margin-top: 20px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+/* banner with a big number and a ribbon of smaller figures */
+.dx-hero.has-big h1 { font-size: 13px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; opacity: .8; margin: 0 0 8px; }
+.dx-bigrow { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
+.dx-big { font-size: clamp(48px, 9vw, 92px); line-height: .95; font-weight: 400; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.dx-bigl { font-size: 15px; opacity: .88; }
+.dx-hero.has-big .dx-sub b { color: #FFB59E; }
+.dx-rib { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 16px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .18); font-size: 12px; }
+.dx-rib div { opacity: .92; }
+.dx-rib b { display: block; font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dx-lede { margin: -4px 0 12px; font-size: 13px; color: var(--muted); max-width: 70ch; line-height: 1.5; }
+/* rings: one question each */
+.dx-rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.dx-ring { display: flex; flex-direction: column; align-items: center; }
+.dx-ringsvg { display: block; margin: 4px auto 10px; max-width: 100%; }
+.dx-rbig { font-size: 26px; font-weight: 500; fill: var(--text); } .dx-rsm { font-size: 11px; fill: var(--muted); }
+.dx-lg { display: grid; gap: 5px; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dx-lg > div { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; }
+.dx-sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.dx-lg b { font-weight: 600; }
+/* clickable bars, stacked bars, share next to the value, a colour key */
+.dx-br.click { cursor: pointer; } .dx-br.click:hover .dx-bl { text-decoration: underline; }
+.dx-bt.stk { display: flex; } .dx-bt.stk .dx-bf { border-radius: 0; }
+.dx-bv small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.dx-key { margin-top: 12px; } .dx-dot.sq { border-radius: 3px; }
+.dx-tablebox { margin-top: 10px; }
