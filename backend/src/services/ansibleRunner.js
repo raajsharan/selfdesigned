@@ -76,7 +76,7 @@ function failure(text) {
  * ("<MARKER>|present|1.2.3"). Resolves to { kind: 'present' | 'missing' | 'login_failed' | 'unreachable' | 'failed', version, msg, log }.
  * `asset` = { host, os: 'linux' | 'windows', username, password }.
  */
-async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payload = false }) {
+async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payload = false, winrm = null }) {   // winrm = { port, https }: reach a Windows host over WinRM instead of SSH
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-'));
   const hide = [asset.password, ...secrets].filter(Boolean);
   const scrub = (t) => hide.reduce((s, x) => s.split(x).join('***'), String(t || ''));
@@ -86,8 +86,10 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payloa
     if (!/^[A-Za-z0-9._@\\ -]{1,64}$/.test(String(asset.username || '')) || String(asset.username).startsWith('-')) throw bad('The saved username has characters that cannot be used for an SSH login (letters, digits and . _ @ \\ - only)');
     if (/\{\{|\{%|\{#/.test(`${asset.username}${asset.password}`)) throw bad('The saved login contains "{{", "{%" or "{#", which Ansible would treat as a template. Change the password, or log in to this host another way.');
     const win = asset.os === 'windows';
-    const sshArgs = `-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${await knownHostsFor(dir)}`;
-    const conn = win
+    const sshArgs = winrm ? '' : `-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${await knownHostsFor(dir)}`;
+    const conn = win && winrm
+      ? { ansible_connection: 'winrm', ansible_port: winrm.port, ansible_winrm_scheme: winrm.https ? 'https' : 'http', ansible_winrm_transport: 'ntlm', ansible_winrm_server_cert_validation: 'ignore', ansible_winrm_operation_timeout_sec: 60, ansible_winrm_read_timeout_sec: 90 }
+      : win
       ? { ansible_connection: 'ssh', ansible_port: 22, ansible_shell_type: 'powershell', ansible_ssh_common_args: sshArgs }
       : { ansible_connection: 'ssh', ansible_port: 22, ansible_become: true, ansible_become_password: asset.password, ansible_ssh_common_args: sshArgs };
     const all = { ...vars, ...conn, ansible_user: asset.username, ansible_password: asset.password };

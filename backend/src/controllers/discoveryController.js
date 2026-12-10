@@ -103,7 +103,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     test: async (req, res) => {
       const { rows } = await db.query(`SELECT * FROM ${T.serversTable} WHERE id = $1`, [req.params.id]);
       if (!rows[0]) throw notFound('Server not found');
-      try { await T.svc().test(rows[0]); res.json({ ok: true }); } catch (e) { res.status(502).json({ error: `Connection failed: ${e.message}` }); }
+      try { const r = await T.svc().test(rows[0]); res.json({ ok: true, ...(r && r.via ? { via: r.via } : {}) }); } catch (e) { res.status(502).json({ error: `Connection failed: ${e.message}` }); }
     },
   };
 

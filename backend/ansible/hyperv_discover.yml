@@ -1,5 +1,5 @@
 # List the VMs of one Hyper-V host. Driven by backend/src/services/hypervService.js (inventory = a single Windows host named "target",
-# reached over SSH with PowerShell as the shell).
+# reached over SSH (PowerShell shell) or WinRM, as hypervService.js chooses).
 #   list_vms   false = only prove the login, the Hyper-V module and the right to list VMs (the "Test" button)
 # The last task prints  HYPERV_JSON|<base64 of a JSON document>  (base64 keeps it on one line, whatever the VM names hold).
 # Any failure inside PowerShell is caught and reported as "AGENT_ERROR: <the exception message>" so the page can show the real reason.

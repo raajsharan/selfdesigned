@@ -1,5 +1,6 @@
-// Windows Hypervisor (Hyper-V) discovery: Ansible runs PowerShell on the host over SSH (Windows OpenSSH Server) and brings back its VMs.
+// Windows Hypervisor (Hyper-V) discovery: Ansible runs PowerShell on the host over SSH (Windows OpenSSH Server) or, when port 22 is closed, WinRM, and brings back its VMs.
 const path = require('path');
+const net = require('net');
 const db = require('../config/db');
 const { decrypt } = require('../utils/crypto');
 const { runPlaybook } = require('./ansibleRunner');
@@ -9,7 +10,7 @@ const NONE = '-';   // placeholder stored for a password that is not known yet
 const passwordOf = (enc) => { try { const v = enc ? decrypt(enc) : ''; return v && v !== NONE ? v : ''; } catch { return ''; } };
 const MSG = {
   login_failed: 'The username or password was rejected by the host',
-  unreachable: 'The host could not be reached over SSH (is OpenSSH Server running on it, and port 22 open?)',
+  unreachable: 'The host could not be reached (check the address, that OpenSSH Server or WinRM is running on it, and the firewall)',
 };
 
 // Every run is an ansible-playbook process that can live for minutes: at most MAX_RUNS at a time, the rest wait their turn (a bounded queue),
@@ -29,13 +30,35 @@ const once = (key, fn) => {
   running.set(key, p); return p;
 };
 
-/** Run the playbook against a server row; throws a readable Error when it did not work. */
+// How a host is reached: SSH (OpenSSH Server) when its port 22 answers, otherwise WinRM, which Windows Server has on by default (HTTPS 5986, else HTTP 5985).
+// The ports are tried first with a plain TCP connect, so a host with nothing listening says so at once instead of after a slow Ansible failure.
+const PORTS = { ssh: 22, winrmHttps: 5986, winrmHttp: 5985 };
+const internals = {
+  probe: (host, port, ms = 3000) => new Promise((resolve) => {
+    const s = net.connect({ host, port }); let done = false;
+    const end = (ok) => { if (!done) { done = true; s.destroy(); resolve(ok); } };
+    s.setTimeout(ms); s.once('connect', () => end(true)); s.once('timeout', () => end(false)); s.once('error', () => end(false));
+  }),
+};
+async function transportOf(host) {
+  if (await internals.probe(host, PORTS.ssh)) return { name: 'SSH', winrm: null };
+  if (await internals.probe(host, PORTS.winrmHttps)) return { name: `WinRM (HTTPS ${PORTS.winrmHttps})`, winrm: { port: PORTS.winrmHttps, https: true } };
+  if (await internals.probe(host, PORTS.winrmHttp)) return { name: `WinRM (HTTP ${PORTS.winrmHttp})`, winrm: { port: PORTS.winrmHttp, https: false } };
+  throw new Error(`Nothing answers on ${host}: not on SSH (port ${PORTS.ssh}) and not on WinRM (ports ${PORTS.winrmHttps} and ${PORTS.winrmHttp}). Start OpenSSH Server or WinRM on the host (WinRM: run "winrm quickconfig" in an elevated prompt) and allow that port in the Windows firewall.`);
+}
+
+/** Run the playbook against a server row; throws a readable Error when it did not work. Resolves to { data, via }. */
 async function ask(server, listVms) {
   const password = passwordOf(server.password_encrypted);
   if (!server.username || server.username === NONE || !password) throw new Error('No login saved: enter the username and password for this server');
-  const r = await runPlaybook({ playbook: PLAYBOOK, marker: 'HYPERV_JSON', payload: true, asset: { host: server.host, os: 'windows', username: server.username, password }, vars: { list_vms: !!listVms } });
-  if (r.kind !== 'present') throw new Error(r.kind === 'failed' ? r.msg : `${MSG[r.kind] || r.kind}${r.msg ? `: ${r.msg}` : ''}`);
-  return r.data;
+  const via = await transportOf(server.host);
+  const r = await runPlaybook({ playbook: PLAYBOOK, marker: 'HYPERV_JSON', payload: true, winrm: via.winrm, asset: { host: server.host, os: 'windows', username: server.username, password }, vars: { list_vms: !!listVms } });
+  if (r.kind !== 'present') {
+    const why = r.kind === 'failed' ? r.msg : `${MSG[r.kind] || r.kind}${r.msg ? `: ${r.msg}` : ''}`;
+    if (via.winrm && /winrm or requests is not installed|No module named '?winrm|requests_ntlm/i.test(`${r.msg || ''} ${r.log || ''}`)) throw new Error(`This host answers on WinRM, but the server that runs Ansible has no WinRM support. Install it there ("pip install pywinrm"), or start OpenSSH Server on the host.`);
+    throw new Error(via.winrm ? `${why} (over ${via.name})` : why);
+  }
+  return { data: r.data, via: via.name };
 }
 
 // What the host reports is data from a machine we do not control (and from guests): every value is checked and cut to its column before it is stored.
@@ -51,7 +74,7 @@ async function discover(serverId) {
     const server = rows[0];
     if (!server) throw new Error('Server not found');
     try {
-      const doc = await ask(server, true);
+      const { data: doc } = await ask(server, true);
       const host = text(doc.host, 255) || server.host;
       const vms = list(doc.vms).filter((v) => v && v.guid && v.name);
       await db.withTx(async (c) => {
@@ -84,5 +107,5 @@ async function discover(serverId) {
   });
 }
 
-async function test(server) { await once(`t${server.id}`, () => ask(server, false)); return true; }
-module.exports = { discover, test };
+async function test(server) { const r = await once(`t${server.id}`, () => ask(server, false)); return { ok: true, via: r.via }; }
+module.exports = { discover, test, internals, PORTS };

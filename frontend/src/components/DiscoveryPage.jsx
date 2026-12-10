@@ -243,7 +243,7 @@ export default function DiscoveryPage({ type, title, sub }) {
         transform={(rows) => { setServers(rows); return rows; }}
         columns={[{ title: 'Name', dataIndex: 'name' }, { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
           { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') }, { title: 'Last error', dataIndex: 'last_error', ellipsis: true, render: (v) => v ? <span style={{ color: '#cf1322' }}>{v}</span> : '-' }]}
-        extraActions={(r) => <><Button size="small" onClick={async () => { try { await api.post(`/${type}/servers/${r.id}/test`); message.success('Connection OK'); } catch (e) { message.error(errMsg(e)); } }}>Test</Button>
+        extraActions={(r) => <><Button size="small" onClick={async () => { try { const t = (await api.post(`/${type}/servers/${r.id}/test`)).data; message.success(t && t.via ? `Connection OK (over ${t.via})` : 'Connection OK'); } catch (e) { message.error(errMsg(e)); } }}>Test</Button>
           <Button size="small" type="primary" loading={running === r.id} disabled={!!running && running !== r.id} onClick={() => discover(r.id)}>Discover</Button></>} /></>) },
   ];
 
