@@ -351,7 +351,8 @@ module.exports = function buildDiscoveryController(typeKey) {
     const vers = (await db.query("SELECT value, parent_value FROM dropdown_values WHERE category = 'os_version'")).rows;
     const low = full.toLowerCase();
     const pick = (list) => list.filter((x) => low.includes(String(x.value).toLowerCase())).sort((a, b) => b.value.length - a.value.length)[0];
-    const hit = pick(vers.filter((x) => { const ps = parentList(x.parent_value); return !ps.length || !os_type || ps.some((p) => p.toLowerCase() === os_type.toLowerCase()); })) || pick(vers);
+    const known = new Set((await db.query('SELECT DISTINCT value FROM dropdown_values')).rows.map((r) => r.value));
+    const hit = pick(vers.filter((x) => { const ps = parentList(x.parent_value, known); return !ps.length || !os_type || ps.some((p) => p.toLowerCase() === os_type.toLowerCase()); })) || pick(vers);
     res.json({
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,

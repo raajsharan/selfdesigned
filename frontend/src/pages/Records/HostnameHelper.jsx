@@ -23,7 +23,7 @@ export function guessTeam(department, teams = []) {
 export const tagPart = (tag) => { const dg = String(tag || '').replace(/\D/g, ''); return dg ? dg.padStart(4, '0').slice(-4) : ''; };
 
 /** OS letter is fixed by the OS value: Windows = W, VMware / ESXi = E, Linux and Proxmox = L. */
-export const osLetter = (os) => { const s = String(os || ''); return /windows/i.test(s) ? 'W' : /vmware|esxi/i.test(s) ? 'E' : /linux|proxmox|ubuntu|rhel|red hat|centos|debian|rocky|suse|alma/i.test(s) ? 'L' : ''; };
+export const osLetter = (os) => { const s = String(os || ''); return /windows|\bhyper-?v\b/i.test(s) ? 'W' : /vmware|esxi/i.test(s) ? 'E' : /linux|proxmox|ubuntu|rhel|red hat|centos|debian|rocky|suse|alma/i.test(s) ? 'L' : ''; };
 export const SEGMENT_LABEL = { site: 'Site', os: 'OS', team: 'Department (Team)', tier: 'Tier', tag: 'Asset Tag' };
 
 /** "Suggested hostname" panel under the Hostname field. Site, OS and tag come from the record; Team and Tier are picked here. */

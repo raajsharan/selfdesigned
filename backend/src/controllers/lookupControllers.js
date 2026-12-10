@@ -22,8 +22,9 @@ exports.tagRanges = { ...tagRangeCrud, list: async (req, res) => {
 const dropdownCrud = simpleCrud({ table: 'dropdown_values', entity: 'dropdown', cols: ['category', 'value', 'sort_order', 'parent_value'],
   orderBy: 'category, sort_order, value', label: (r) => `${r.category}: ${r.value}` });
 // The parent value may list several parents ("Windows, Hyper-V"): stored normalised, so the lists in the forms can rely on the format.
-const withParents = (fn) => (req, res, next) => {
-  if (req.body && req.body.parent_value !== undefined) req.body.parent_value = parentText(req.body.parent_value);
+const knownValues = async () => new Set((await db.query('SELECT DISTINCT value FROM dropdown_values')).rows.map((r) => r.value));
+const withParents = (fn) => async (req, res, next) => {
+  if (req.body && req.body.parent_value !== undefined) req.body.parent_value = parentText(req.body.parent_value, await knownValues());
   return fn(req, res, next);
 };
 exports.dropdownCrud = { ...dropdownCrud, create: withParents(dropdownCrud.create), update: withParents(dropdownCrud.update) };
@@ -41,10 +42,10 @@ exports.dropdownCategoryRemove = async (req, res) => {
  */
 exports.dropdownsMap = async (req, res) => {
   const { rows } = await db.query('SELECT category, value, parent_value FROM dropdown_values ORDER BY category, sort_order, value');
-  const out = {}; const parents = {};
+  const out = {}; const parents = {}; const known = new Set(rows.map((r) => r.value));
   rows.forEach((r) => {
     (out[r.category] ||= []).push(r.value);
-    const list = parentList(r.parent_value);
+    const list = parentList(r.parent_value, known);
     if (list.length) (parents[r.category] ||= {})[r.value] = list;
   });
   out.$parents = parents;

@@ -22,6 +22,8 @@ const DEFAULT_OS_VERSIONS = {
   'Proxmox VE':  ['Proxmox VE 7', 'Proxmox VE 8', 'Proxmox VE 9'],
 };
 
+const SORT_BASE = { 'Windows': 5 };   // Windows 10 / 11 come after the five Windows Server versions that share the list
+
 /** Applies every idempotent DDL file, then seeds defaults. Runs on each startup. */
 async function ensureSchema() {
   const dir = process.env.DB_SCHEMA_DIR || path.resolve(__dirname, '../../../db');
@@ -67,7 +69,7 @@ async function ensureSchema() {
       for (const [parent, versions] of Object.entries(DEFAULT_OS_VERSIONS)) {
         for (let i = 0; i < versions.length; i++) {
           await db.query(
-            "INSERT INTO dropdown_values (category, value, sort_order, parent_value) VALUES ('os_version',$1,$2,$3) ON CONFLICT DO NOTHING", [versions[i], i, parent]);
+            "INSERT INTO dropdown_values (category, value, sort_order, parent_value) VALUES ('os_version',$1,$2,$3) ON CONFLICT DO NOTHING", [versions[i], (SORT_BASE[parent] || 0) + i, parent]);
         }
       }
     }
