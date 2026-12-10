@@ -80,12 +80,12 @@ export default function EsxiUtilization() {
   const locations = useMemo(() => [...new Set(everyHost.map((h) => h.location))].sort(), [everyHost]);
   const hostsAny = useMemo(() => everyHost.filter((h) => loc === 'all' || h.location === loc), [everyHost, loc]);   // with or without capacity: what the filter lists offer
   const hosts = useMemo(() => all.filter((h) => loc === 'all' || h.location === loc), [all, loc]);
-  const deptNames = useMemo(() => [...new Set(hosts.map((h) => h.department))].sort((a, b) => (a === 'Unassigned') - (b === 'Unassigned') || a.localeCompare(b)), [hosts]);
-  const depts = useMemo(() => deptNames.map((n) => { const list = hosts.filter((h) => h.department === n); return { name: n, hosts: list.length, vms: list.reduce((a, h) => a + (h.vms || 0), 0), metrics: metricsOf(list, mode) }; }), [deptNames, hosts, mode]);
+  const deptNames = useMemo(() => [...new Set(hostsAny.map((h) => h.department))].sort((a, b) => (a === 'Unassigned') - (b === 'Unassigned') || a.localeCompare(b)), [hostsAny]);   // every department with a host, with or without capacity data
+  const depts = useMemo(() => deptNames.map((n) => { const list = hosts.filter((h) => h.department === n); const without = hostsAny.filter((h) => h.department === n && h.has_stats === false).length; return { name: n, hosts: list.length, without, vms: list.reduce((a, h) => a + (h.vms || 0), 0), metrics: list.length ? metricsOf(list, mode) : null }; }), [deptNames, hosts, hostsAny, mode]);
   const scoped = useMemo(() => hosts.filter((h) => dept === 'all' || h.department === dept), [hosts, dept]);   // the hosts the department filter leaves
   const summary = useMemo(() => metricsOf(scoped, mode), [scoped, mode]);
   // The chart: one group per department; once a department is chosen, one group per host of that department.
-  const groups = useMemo(() => (dept === 'all' ? depts.map((d) => ({ name: d.name, metrics: d.metrics })) : scoped.map((h) => ({ name: h.name, metrics: metricsOf([h], mode) }))), [dept, depts, scoped, mode]);
+  const groups = useMemo(() => (dept === 'all' ? depts.filter((d) => d.metrics).map((d) => ({ name: d.name, metrics: d.metrics })) : scoped.map((h) => ({ name: h.name, metrics: metricsOf([h], mode) }))), [dept, depts, scoped, mode]);
   const detailRef = useRef(null);
   // The filters of the host table (search, owner, server) also apply to the hosts without capacity data, so a host listed on this page can always be found.
   const passes = useCallback((h) => {
@@ -96,6 +96,7 @@ export default function EsxiUtilization() {
     const key = { cpu: (h) => (h.cpu_ghz_total ? h.cpu_ghz_used / h.cpu_ghz_total : 0), ram: (h) => (h.ram_gb_total ? h.ram_gb_used / h.ram_gb_total : 0), storage: (h) => (h.storage_tb_total ? h.storage_tb_used / h.storage_tb_total : 0) }[sort];
     return scoped.filter(passes).sort((a, b) => (key ? key(b) - key(a) : a.name.localeCompare(b.name)));
   }, [scoped, sort, passes]);
+  const noCapScope = useMemo(() => hostsAny.filter((h) => h.has_stats === false && (dept === 'all' || h.department === dept)).length, [hostsAny, dept]);   // hosts without capacity data in the chosen department
   const noCapShown = useMemo(() => noCap.filter((h) => (loc === 'all' || h.location === loc) && (dept === 'all' || h.department === dept) && passes(h)), [noCap, loc, dept, passes]);
   const byUnassignedLast = (a, b) => (a === 'Unassigned') - (b === 'Unassigned') || a.localeCompare(b);
   const deptOptions = useMemo(() => [...new Set(hostsAny.map((h) => h.department))].sort(byUnassignedLast), [hostsAny]);
@@ -124,9 +125,12 @@ export default function EsxiUtilization() {
             {lastRun.sync && lastRun.sync.created > 0 && <li>{lastRun.sync.created} server(s) added from ESXi / vCenter inventory records.</li>}
             {lastRun.sync && lastRun.sync.error && <li>The inventory records could not be checked: {lastRun.sync.error}</li>}
             {lastRun.sync && (lastRun.sync.notes || []).map((n) => <li key={n}>{n}</li>)}</ul> : undefined} />}
+        {data.inventory && data.inventory.records > 0 && <Alert type={data.inventory.not_discovered || data.inventory.without_capacity ? 'warning' : 'success'} showIcon style={{ marginBottom: 16 }}
+          message={<>Virtual Env. Records lists <b>{data.inventory.records}</b> ESXi host{data.inventory.records === 1 ? '' : 's'}: <b>{data.inventory.with_capacity}</b> with capacity data{data.inventory.without_capacity > 0 ? <>, <b>{data.inventory.without_capacity}</b> discovered without capacity data</> : null}{data.inventory.not_discovered > 0 ? <>, <b>{data.inventory.not_discovered}</b> not discovered yet</> : null}.{data.inventory.elsewhere > 0 ? <> {data.inventory.elsewhere} more host{data.inventory.elsewhere === 1 ? ' is' : 's are'} discovered but not on Virtual Env. Records.</> : null}</>}
+          description={data.inventory.not_discovered > 0 || data.inventory.without_capacity > 0 ? <>Every host is listed here: the ones without capacity data are under "Hosts without capacity data", with the reason.{canRefresh ? ' Press "Refresh from servers" to add and discover the ones that are not set up.' : ''}</> : undefined} />}
         {!all.length && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="No ESXi capacity data yet"
           description={<>{canRefresh ? 'Press "Refresh from servers"' : 'Run a discovery from VMware Discovery'}: the capacity and current usage of each host are read from the ESXi host or vCenter at that time.{noCap.length > 0 && ` ${noCap.length} host(s) were found but did not report capacity: they are listed below with the reason.`}</>} />}
-        {all.length > 0 && noCap.length > 0 && <Alert type="info" showIcon style={{ marginBottom: 16 }} message={`${noCap.length} discovered host(s) did not report capacity, so they are left out of the charts and totals. They are listed under "Hosts without capacity data".`} />}
+        {all.length > 0 && noCap.length > 0 && !(data.inventory && data.inventory.records > 0) && <Alert type="info" showIcon style={{ marginBottom: 16 }} message={`${noCap.length} host(s) have no capacity data, so they are left out of the charts and totals. They are listed under "Hosts without capacity data".`} />}
         {problems.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={`${problems.length} of ${serverRows.length} VMware server(s) are not giving a complete host list`}
           description={<>Hosts of these servers can be missing here: {problems.map((s) => s.name).join(', ')}. The table under "VMware servers" says why for each.{canRefresh ? ' Fix the cause, then press "Refresh from servers".' : ''}</>} />}
         {serverRows.length > 0 && <Collapse key={problems.length ? 'attention' : 'complete'} style={{ marginBottom: 16 }} defaultActiveKey={problems.length ? ['servers'] : []} items={[{ key: 'servers',
@@ -153,7 +157,7 @@ export default function EsxiUtilization() {
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><i style={{ width: 12, height: 12, borderRadius: 3, background: 'var(--surface-2)', border: '1px solid var(--border-2)', display: 'inline-block' }} />Free</span></div>
           </div>
 
-          <h2 style={{ fontSize: 15, margin: '0 0 10px' }}>{dept === 'all' ? 'All ESXi hosts combined' : `${dept} hosts combined`} <span style={{ fontWeight: 400, color: 'var(--muted)' }}>· {scoped.length} hosts</span></h2>
+          <h2 style={{ fontSize: 15, margin: '0 0 10px' }}>{dept === 'all' ? 'All ESXi hosts combined' : `${dept} hosts combined`} <span style={{ fontWeight: 400, color: 'var(--muted)' }}>· {scoped.length} host{scoped.length === 1 ? '' : 's'} with capacity data{noCapScope > 0 ? `, ${noCapScope} without` : ''}</span></h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 16, marginBottom: 20 }}>
             {summary.map((m) => (
               <div className="card" key={m.key} style={{ display: 'grid', gap: 10 }}>
@@ -171,8 +175,9 @@ export default function EsxiUtilization() {
             {depts.map((d) => (
               <button type="button" key={d.name} className="card eu-dept" aria-pressed={dept === d.name} onClick={() => { const next = dept === d.name ? 'all' : d.name; setDept(next); if (next !== 'all') setTimeout(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); }}
                 style={{ textAlign: 'left', display: 'grid', gap: 14, cursor: 'pointer', color: 'inherit', borderColor: dept === d.name ? '#3b82f6' : undefined, borderWidth: dept === d.name ? 2 : 1, boxShadow: dept === d.name ? '0 0 0 3px rgba(59,130,246,.18)' : 'none' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}><b style={{ fontSize: 15 }}>{d.name}</b><span style={{ color: 'var(--muted)', fontSize: 12 }}>{d.hosts} hosts · {d.vms} VMs</span></div>
-                {d.metrics.map((m) => (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}><b style={{ fontSize: 15 }}>{d.name}</b><span style={{ color: 'var(--muted)', fontSize: 12 }}>{d.hosts + d.without} host{d.hosts + d.without === 1 ? '' : 's'}{d.without > 0 ? ` (${d.without} without capacity data)` : ''} · {d.vms} VMs</span></div>
+                {!d.metrics && <div style={{ color: 'var(--muted)', fontSize: 12 }}>No capacity data yet for the hosts of this department.</div>}
+                {(d.metrics || []).map((m) => (
                   <div key={m.key} style={{ display: 'grid', gap: 5 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}><span style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)' }}>{m.label}</span><span style={{ fontSize: 13 }}><b>{m.head}</b> <span style={{ color: 'var(--muted)' }}>{m.sub}</span></span></div>
                     <Bar pct={m.usedPct} fill={m.fill} />
@@ -219,7 +224,7 @@ export default function EsxiUtilization() {
               <div className="eu-row eu-head"><span>{sortBtn('name', 'Host')}</span><span>IP Address</span><span>Department</span><span>Owner</span><span>Location</span><span>{sortBtn('cpu', 'CPU')}</span><span>{sortBtn('ram', 'RAM')}</span><span>{sortBtn('storage', 'Storage')}</span><span>VMs</span></div>
               {rows.map((h) => (
                 <div className="eu-row" key={h.key}>
-                  <span style={{ display: 'grid', gap: 2 }}><b>{h.name}</b><span style={{ fontSize: 11, color: 'var(--muted)' }}>{h.server}</span></span>
+                  <span style={{ display: 'grid', gap: 2 }}><b>{h.name}</b><span style={{ fontSize: 11, color: 'var(--muted)' }}>{h.server}{h.also_via && h.also_via.length > 0 ? ` · also seen via ${h.also_via.join(', ')}` : ''}</span></span>
                   <span className="mono">{h.ip || <span style={{ color: 'var(--faint)' }}>-</span>}</span><DeptCell h={h} /><span>{h.owner}</span><span>{h.location}</span>
                   {SERIES.map((s) => { const [c, u] = FIELD[s.key]; const m = metric(s, h[c], h[u], mode); return (
                     <span key={s.key} style={{ display: 'grid', gap: 4 }}><Bar pct={m.usedPct} fill={m.fill} h={8} />
@@ -236,13 +241,13 @@ export default function EsxiUtilization() {
         {noCap.length > 0 && (
           <div className="card" style={{ marginTop: 20, paddingBottom: 6 }}>
             <h2 style={{ fontSize: 15, margin: '0 0 4px' }}>Hosts without capacity data <span style={{ fontWeight: 400, color: 'var(--muted)' }}>· {noCapShown.length === noCap.length ? `${noCap.length} host${noCap.length === 1 ? '' : 's'}` : `${noCapShown.length} of ${noCap.length} hosts match the filters`}</span></h2>
-            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--muted)' }}>These hosts were discovered, but their server gave no CPU, RAM or storage figures for them, so they are not in the charts and totals above.</p>
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--muted)' }}>These hosts are on Virtual Env. Records or were discovered, but there are no CPU, RAM or storage figures for them (not discovered yet, or their server gave none), so they are not in the charts and totals above.</p>
             <Table size="small" rowKey="key" pagination={noCapShown.length > 15 ? { pageSize: 15, showSizeChanger: false } : false} dataSource={noCapShown} scroll={{ x: 'max-content' }} locale={{ emptyText: 'No host without capacity data matches the filters' }} columns={[
               { title: 'Host', dataIndex: 'name', sorter: (a, b) => a.name.localeCompare(b.name), render: (v) => <b>{v}</b> },
               { title: 'IP Address', dataIndex: 'ip', render: (v) => (v ? <span className="mono">{v}</span> : <span style={{ color: 'var(--faint)' }}>-</span>) },
-              { title: 'Server', dataIndex: 'server' }, { title: 'Department', dataIndex: 'department', render: (_, h) => <DeptCell h={h} /> }, { title: 'Location', dataIndex: 'location' },
-              { title: 'State', dataIndex: 'state', render: (v) => (v ? <Tag color={/disconnected|not.?responding/i.test(v) ? 'error' : 'default'}>{stateText(v)}</Tag> : '-') },
-              { title: 'VMs', dataIndex: 'vms', align: 'right' },
+              { title: 'Server', dataIndex: 'server', render: (v) => v || <span style={{ color: 'var(--faint)' }}>-</span> }, { title: 'Department', dataIndex: 'department', render: (_, h) => <DeptCell h={h} /> }, { title: 'Location', dataIndex: 'location' },
+              { title: 'State', dataIndex: 'state', render: (v, h) => (h.discovered === false ? <Tag color="warning">not discovered</Tag> : v ? <Tag color={/disconnected|not.?responding/i.test(v) ? 'error' : 'default'}>{stateText(v)}</Tag> : '-') },
+              { title: 'VMs', dataIndex: 'vms', align: 'right', render: (v) => (v === null || v === undefined ? '-' : v) },
               { title: 'Why', dataIndex: 'note', render: (v) => <div style={{ maxWidth: 460, fontSize: 12, color: 'var(--muted)', overflowWrap: 'anywhere' }}>{v}</div> },
             ]} />
           </div>)}

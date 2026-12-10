@@ -174,4 +174,4 @@ async function syncExisting(req, only) {
   return out;
 }
 
-module.exports = { sync: safeSync, kindOf, syncExisting, osTypeOf, ipOf };
+module.exports = { sync: safeSync, kindOf, syncExisting, osTypeOf, osVersionOf, nameOf, ipOf, isVenvPage };

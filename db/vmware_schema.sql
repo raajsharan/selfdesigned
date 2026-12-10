@@ -83,3 +83,6 @@ ALTER TABLE vmware_vms ADD COLUMN IF NOT EXISTS disk_gb NUMERIC(12,1);
 
 -- Why the capacity and usage of a server's hosts could not be read at the last discovery (the inventory itself was read fine), shown on ESXi Utilization.
 ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS stats_error TEXT;
+
+-- The host's own IPv4 addresses (VMkernel interfaces, management first): vCenter may list a host by its FQDN while the inventory record has only its IP.
+ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS ips TEXT[] NOT NULL DEFAULT '{}';

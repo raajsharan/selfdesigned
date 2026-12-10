@@ -89,7 +89,14 @@ const numOrNull = (p) => { const n = p && parseInt(p.text, 10); return Number.is
 const POWER = { poweredOn: 'POWERED_ON', poweredOff: 'POWERED_OFF', suspended: 'SUSPENDED' };   // the same words the REST path stores
 
 const toNum = (p) => { const n = p && Number(p.text); return Number.isFinite(n) ? n : null; };
-const HOST_STAT_PATHS = ['summary.hardware.cpuMhz', 'summary.hardware.numCpuCores', 'summary.hardware.memorySize', 'summary.quickStats.overallCpuUsage', 'summary.quickStats.overallMemoryUsage', 'datastore'];
+const HOST_STAT_PATHS = ['summary.hardware.cpuMhz', 'summary.hardware.numCpuCores', 'summary.hardware.memorySize', 'summary.quickStats.overallCpuUsage', 'summary.quickStats.overallMemoryUsage', 'datastore', 'config.network.vnic'];
+
+/** The IPv4 addresses of a host's VMkernel network interfaces, vmk0 (normally the management interface) first: how a host is tied to its inventory record by IP. */
+function vnicIps(xml) {
+  const nics = String(xml || '').split(/(?=<HostVirtualNic\b)/).filter((x) => /^<HostVirtualNic\b/.test(x))
+    .map((seg) => ({ dev: (seg.match(/<device>([^<]+)<\/device>/) || [])[1] || '', ip: (seg.match(/<ipAddress>(\d{1,3}(?:\.\d{1,3}){3})<\/ipAddress>/) || [])[1] }));
+  return [...new Set(nics.filter((n) => n.ip).sort((a, b) => a.dev.localeCompare(b.dev, 'en', { numeric: true })).map((n) => n.ip))];
+}
 
 /** Capacity and current usage per host: [{ moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores: [{ id, name, type, capacity, free }] }]. */
 async function collectHostStats(ctx) {
@@ -104,6 +111,7 @@ async function collectHostStats(ctx) {
       moid: h.moid, cpu_mhz_total: mhz !== null && cores !== null ? mhz * cores : null, cpu_mhz_used: toNum(p['summary.quickStats.overallCpuUsage']),
       mem_mb_total: mem !== null ? Math.round(mem / 1048576) : null, mem_mb_used: toNum(p['summary.quickStats.overallMemoryUsage']),
       datastores: refs.map((r) => dsById.get(r)).filter((d) => d && d.capacity),
+      ips: vnicIps(p['config.network.vnic'] && p['config.network.vnic'].xml),
     };
   });
 }
@@ -161,4 +169,4 @@ async function fetchInventory(server, password) {
 /** Sign in and out only. Resolves to the product name, e.g. "VMware ESXi 6.7.0 build-14320388". */
 async function test(server, password) { const ctx = await open(server, password); const name = ctx.fullName; await close(ctx); return name; }
 
-module.exports = { fetchInventory, fetchHostStats, fetchHostList, test, esc, unesc, diskGb };
+module.exports = { fetchInventory, fetchHostStats, fetchHostList, test, esc, unesc, diskGb, vnicIps };

@@ -270,14 +270,14 @@ module.exports = function buildDiscoveryController(typeKey) {
     // assigned user the VM inherits. The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page.
     // The host's record in the inventory (pages this user may open) gives its IP address and the department, location and assigned user the VM inherits.
     // The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page; see utils/hostRecords.js.
-    const short = require('../utils/shortName'); const hostRecs = await require('../utils/hostRecords').loadHostRecords(req.user);
+    const { loadHostRecords, hostKeys } = require('../utils/hostRecords'); const hostRecs = await loadHostRecords(req.user);
     const servers = new Map((await db.query(`SELECT id, host${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
     const nodes = typeKey === 'proxmox' ? new Map((await db.query(`SELECT server_id, COUNT(DISTINCT host)::int n FROM (${T.view}) t GROUP BY server_id`)).rows.map((r) => [r.server_id, r.n])) : null;
     const hostInfo = (v) => {   // { ip, department, location, owner, record_page, tried } of the host the VM runs on
       const h = v.host; if (!h) return { ip: null, tried: [] };
       const s = servers.get(v.server_id);
       const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
-      const keys = [...new Set([String(h).toLowerCase(), short(h), ...(standalone ? [String(standalone).toLowerCase()] : [])])];
+      const keys = hostKeys({ name: h, standalone: !!standalone, serverHost: standalone });   // the server's address first for a standalone host; a default name (localhost.localdomain) never
       const r = hostRecs.find(keys);
       const ip = IPV4.test(h) ? h : r && r.ip_address ? r.ip_address : standalone || null;
       return { ip, tried: [h, ...(standalone && standalone !== h ? [standalone] : [])], ...(r ? { department: hostRecs.detail(r, 'department'), location: hostRecs.detail(r, 'location'), owner: hostRecs.detail(r, 'owner'), record_page: r.slug } : {}) };

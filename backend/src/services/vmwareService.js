@@ -139,10 +139,11 @@ async function discoverOnce(serverId) {
       }
       for (const s of hostStats) {
         await c.query(
-          `INSERT INTO vmware_host_stats (server_id, moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7, now())
+          `INSERT INTO vmware_host_stats (server_id, moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores, ips, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
            ON CONFLICT (server_id, moid) DO UPDATE SET cpu_mhz_total = EXCLUDED.cpu_mhz_total, cpu_mhz_used = EXCLUDED.cpu_mhz_used, mem_mb_total = EXCLUDED.mem_mb_total,
-             mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now()`,
-          [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || [])]);
+             mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now(),
+             ips = CASE WHEN cardinality(EXCLUDED.ips) > 0 THEN EXCLUDED.ips ELSE vmware_host_stats.ips END`,   // a host that did not report its interfaces keeps the addresses it had
+          [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || []), s.ips || []]);
       }
       await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL, stats_error = $2 WHERE id = $1', [serverId, readNote]);
     });
