@@ -26,6 +26,7 @@ const SERVER_FIELDS = {
     { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
 const HOST_WORD = { vmware: 'Host', proxmox: 'Node', hyperv: 'Hyper-V host' };
+const RECORD_RULE = { vmware: 'OS Type VMware ESXi or vCenter', proxmox: 'OS Type Proxmox', hyperv: 'OS Type Windows and OS Version Hyper-V (on Virtual Env. Records)' };
 const OFF_WORD = { vmware: 'Powered off', proxmox: 'Stopped', hyperv: 'Off' };
 /** "In inventory", with where it was found (the page, and whether it matched by MAC, IP or name) so it can be looked up there. */
 function InvTag({ r }) {
@@ -181,12 +182,12 @@ export default function DiscoveryPage({ type, title, sub }) {
     } catch (e) { message.error(errMsg(e)); } finally { setRunning(false); }
   };
   const [syncing, setSyncing] = useState(false);
-  // Windows Hypervisor: add the hosts that were saved on Virtual Env. Records before this page existed.
+  // Add the hosts that are already in the inventory (saved before, or before their OS Type was found).
   const syncRecords = async () => {
     setSyncing(true);
     try {
       const r = (await api.post(`/${type}/sync-records`)).data;
-      const text = r.checked ? `${r.checked} Hyper-V host(s) on Virtual Env. Records: ${r.created} added, ${r.updated} updated, ${r.exists} already here${r.skipped ? `, ${r.skipped} skipped` : ''}` : 'No Windows record with OS Version Hyper-V was found on Virtual Env. Records.';
+      const text = r.checked ? `${r.checked} host record(s) in the inventory: ${r.created} added, ${r.updated} updated, ${r.exists + r.unchanged} already here${r.skipped ? `, ${r.skipped} skipped` : ''}` : `No inventory record with ${RECORD_RULE[type]} was found.`;
       (r.notes || []).length ? message.warning(`${text}. ${r.notes.slice(0, 3).join(' | ')}`, 10) : message.success(text);
       api.get(`/${type}/servers`).then((x) => setServers(x.data));
     } catch (e) { message.error(errMsg(e)); } finally { setSyncing(false); }
@@ -234,7 +235,8 @@ export default function DiscoveryPage({ type, title, sub }) {
     { key: 'mac', label: 'MAC lookup', children: <MacLookupTab type={type} servers={servers} /> },
     { key: 'filled', label: 'Filled', children: <FilledTab type={type} servers={servers} /> },
     { key: 'servers', label: 'Servers', children: (<>
-      {type === 'hyperv' && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Hosts are added here automatically when a record on Virtual Env. Records has OS Type Windows and OS Version Hyper-V." description={<>The IP address, username and password come from that record (a user who may view passwords has to save it). {canWrite && <Button size="small" loading={syncing} onClick={syncRecords}>Add hosts from existing records</Button>}</>} />}
+      <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`Servers are added here automatically when a record is saved with ${RECORD_RULE[type]}.`}
+        description={<>The IP address, username and password come from that record. A user who may not view passwords has to type the password in the same save; otherwise the server is added disabled. {canWrite && <Button size="small" loading={syncing} onClick={syncRecords}>Add servers from existing records</Button>}</>} />
       {sched && canWrite && <div className="toolbar"><Switch checked={sched.enabled} onChange={(v) => saveSched({ enabled: v })} /><span>Run discovery automatically every</span>
         <InputNumber min={15} max={10080} value={sched.interval_minutes} onChange={(v) => v && setSched({ ...sched, interval_minutes: v })} onBlur={() => saveSched({})} style={{ width: 90 }} /><span>minutes{sched.last_run ? ` (last run ${dayjs(sched.last_run).format('D MMM HH:mm')})` : ''}</span></div>}
       <CrudTable path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}

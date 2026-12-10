@@ -24,10 +24,10 @@ module.exports = (typeKey) => {
   r.delete('/servers/:id', id, validate, h(c.servers.remove));
   r.post('/servers/:id/test', id, validate, h(c.servers.test));
 
-  // Windows Hypervisor: register the hosts already on Virtual Env. Records (OS Type Windows, OS Version Hyper-V).
-  if (typeKey === 'hyperv') r.post('/sync-records', h(async (req, res) => {
-    const out = await require('../services/discoveryRegistrationService').syncExisting(req);
-    require('../services/auditService').audit(req, 'sync_records', 'hyperv', null, { checked: out.checked, created: out.created, updated: out.updated });
+  // Register the hosts already in the inventory whose OS Type belongs to this discovery (the same thing that happens when such a record is saved).
+  r.post('/sync-records', h(async (req, res) => {
+    const out = await require('../services/discoveryRegistrationService').syncExisting(req, typeKey);
+    require('../services/auditService').audit(req, 'sync_records', typeKey, null, { checked: out.checked, created: out.created, updated: out.updated });
     res.json(out);
   }));
   r.post('/discover', h(c.discover));
