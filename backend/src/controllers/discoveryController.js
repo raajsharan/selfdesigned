@@ -147,11 +147,15 @@ module.exports = function buildDiscoveryController(typeKey) {
     const idx = await loadInventoryIndex();
     const all = await q(`SELECT name, ip_address, mac_addresses FROM (${T.view}) t WHERE NOT is_template`);
     const notIn = all.filter((v) => classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx).status === 'not_in_inventory').length;
-    res.json({ totals: { ...totals, memory_mb: Number(totals.memory_mb), not_in_inventory: notIn },
+    // Size, snapshots and power per group: the same columns for servers, hosts and clusters, so the page can rank them by any of them.
+    const sums = 'COUNT(*)::int AS n, COALESCE(SUM(cpu_count),0)::int AS cpus, ROUND(COALESCE(SUM(memory_mb),0) / 1024.0)::int AS memory_gb, COUNT(*) FILTER (WHERE snapshot_count > 0)::int AS with_snapshots, COUNT(*) FILTER (WHERE is_off)::int AS off';
+    const [srv] = await q(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE enabled)::int AS enabled, COUNT(*) FILTER (WHERE last_error IS NOT NULL)::int AS with_errors, MAX(last_discovery_at) AS last_discovery_at FROM ${T.serversTable}`);
+    res.json({ totals: { ...totals, memory_mb: Number(totals.memory_mb), not_in_inventory: notIn, checked: all.length }, servers: srv,
       by_state: await q(`SELECT COALESCE(state,'unknown') AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC`),
-      by_server: await q(`SELECT server_name AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC`),
+      by_server: await q(`SELECT server_name AS name, ${sums} FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 300`),
       by_os: await q(`SELECT COALESCE(os,'Unknown') AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 10`),
-      by_host: await q(`SELECT COALESCE(host,'Unknown') AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 10`) });
+      by_host: await q(`SELECT COALESCE(host,'Unknown') AS name, ${sums} FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 15`),
+      by_cluster: await q(`SELECT cluster AS name, ${sums} FROM (${T.view}) t WHERE cluster IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10`) });
   };
 
   const drift = async (req, res) => {

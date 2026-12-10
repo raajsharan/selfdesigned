@@ -84,9 +84,24 @@ exports.dashboard = async (req, res) => {
     one(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE migration_status = 'Migrated')::int AS migrated FROM migration_vms`),
     one('SELECT imported_at, row_count FROM tenable_imports WHERE is_current ORDER BY id DESC LIMIT 1'),
   ]);
+  // Spread of the live records (pages this user may open): by OS, department, location and status, and the discovery servers' health.
+  const allowed = new Set(pages.filter((x) => x.kind === 'records').map((x) => x.slug));
+  const spread = async (col, limit = 8) => {
+    const rows = (await db.query(`SELECT source, COALESCE(NULLIF(trim(${col}), ''), 'Not set') AS name, COUNT(*)::int AS n FROM (${unionSql(col, 'is_deleted = FALSE AND is_decommissioned = FALSE')}) t GROUP BY 1, 2`)).rows;
+    const sum = new Map(); for (const r of rows) if (allowed.has(r.source)) sum.set(r.name, (sum.get(r.name) || 0) + r.n);
+    const list = [...sum].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+    return list.length > limit ? [...list.slice(0, limit), { name: 'Other', n: list.slice(limit).reduce((s, x) => s + x.n, 0) }] : list;
+  };
+  const [byOs, byDept, byLoc, byStatus] = await Promise.all([spread('os_type'), spread('department'), spread('location'), spread('server_status')]);
+  const health = async (table) => (await db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE enabled)::int AS enabled, COUNT(*) FILTER (WHERE last_error IS NOT NULL)::int AS with_errors, MAX(last_discovery_at) AS last_discovery_at FROM ${table}`)).rows[0];
+  const [hv, hp, hh, migStatus, vmsOff] = await Promise.all([health('vmware_servers'), health('proxmox_servers'), health('hyperv_servers'),
+    db.query('SELECT migration_status AS name, COUNT(*)::int AS n FROM migration_vms GROUP BY 1 ORDER BY 2 DESC'),
+    db.query("SELECT (SELECT COUNT(*) FROM vmware_vms WHERE power_state = 'POWERED_OFF') + (SELECT COUNT(*) FROM proxmox_vms WHERE status = 'stopped') + (SELECT COUNT(*) FROM hyperv_vms WHERE state IN ('Off','Saved')) AS n")]);
   const recent = req.user.pages.has('admin-audit')
     ? (await db.query('SELECT id, user_email, action, entity, entity_id, created_at FROM audit_logs ORDER BY id DESC LIMIT 8')).rows : [];
-  res.json({ inventories: counts, discovery: { vmware: vm.n, proxmox: px.n }, migration: mig, tenable: tenable || null, recent });
+  const hy = (await one('SELECT COUNT(*)::int AS n FROM hyperv_vms')).n;
+  res.json({ inventories: counts, discovery: { vmware: vm.n, proxmox: px.n, hyperv: hy, off: Number(vmsOff.rows[0].n), servers: { vmware: hv, proxmox: hp, hyperv: hh } },
+    migration: { ...mig, by_status: migStatus.rows }, tenable: tenable || null, spread: { os: byOs, department: byDept, location: byLoc, status: byStatus }, recent });
 };
 
 // ---- Data health ------------------------------------------------------------------------

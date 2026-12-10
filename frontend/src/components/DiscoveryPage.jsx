@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Tree } from 'antd';
+import { Alert, App, Button, Input, InputNumber, Popconfirm, Popover, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Tree } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined, CloudSyncOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api, { download, errMsg } from '../api/client';
@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import PageHeader, { Stat } from './PageHeader';
 import useServerTable from './useServerTable';
 import AddToInventoryModal from './AddToInventoryModal';
+import DiscoveryDashboard from './DiscoveryDashboard';
 import CrudTable from './CrudTable';
 import { pager } from '../utils/pager';
 import { usePages } from '../context/PagesContext';
@@ -36,11 +37,6 @@ function InvTag({ r }) {
   return <Tooltip title={title ? `Found on "${title}"${by ? `, matched by ${by}` : ''}` : 'Found on a page you cannot open'}><Tag color="green" style={{ cursor: 'help' }}>In inventory</Tag></Tooltip>;
 }
 const stateTag = (s) => <Tag color={/on|run/i.test(s || '') && !/off/i.test(s || '') ? 'green' : /off|stop/i.test(s || '') ? 'default' : 'blue'}>{(s || 'unknown').replace('POWERED_', '').toLowerCase()}</Tag>;
-
-function BarList({ rows }) {
-  const max = Math.max(1, ...rows.map((r) => r.n));
-  return <div>{rows.map((r) => <div key={r.name} style={{ marginBottom: 6 }}><div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}><span>{r.name}</span><b>{r.n}</b></div><Progress percent={(r.n / max) * 100} showInfo={false} size="small" /></div>)}</div>;
-}
 
 /** The first MAC address; a VM with more than one gets a "+N more" link that opens the rest in a popup next to it. */
 function MacCell({ macs }) {
@@ -213,12 +209,7 @@ export default function DiscoveryPage({ type, title, sub }) {
       </div>
       <Table rowKey="id" size="small" loading={t.loading} dataSource={t.rows} columns={vmCols} pagination={t.pagination} scroll={{ x: 'max-content' }} />
     </>) },
-    { key: 'dashboard', label: 'Dashboard', children: !d.dashboard ? null : (<>
-      <div className="stat-grid"><Stat label="Total VMs" value={d.dashboard.totals.total} /><Stat label={OFF_WORD[type]} value={d.dashboard.totals.off} /><Stat label="Not seen in last discovery" value={d.dashboard.totals.missing} tone={d.dashboard.totals.missing ? 'warn' : ''} />
-        <Stat label="With snapshots" value={d.dashboard.totals.with_snapshots} /><Stat label="Not in inventory" value={d.dashboard.totals.not_in_inventory} tone={d.dashboard.totals.not_in_inventory ? 'warn' : 'good'} />
-        <Stat label="vCPUs" value={d.dashboard.totals.cpus} /><Stat label="Memory (GB)" value={Math.round(d.dashboard.totals.memory_mb / 1024)} /></div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px,1fr))', gap: 16 }}>
-        {[['By state', 'by_state'], ['By server', 'by_server'], ['Top operating systems', 'by_os'], [`Top ${type === 'proxmox' ? 'nodes' : 'hosts'}`, 'by_host']].map(([h, k]) => <div className="card" key={k}><b>{h}</b><div style={{ marginTop: 10 }}><BarList rows={d.dashboard[k]} /></div></div>)}</div></>) },
+    { key: 'dashboard', label: 'Dashboard', children: !d.dashboard ? null : <DiscoveryDashboard type={type} data={d.dashboard} /> },
     { key: 'drift', label: 'Drift', children: !d.drift ? null : (<>
       <div className="stat-grid"><Stat label="In sync" value={d.drift.summary.in_sync} tone="good" /><Stat label="Differences" value={d.drift.summary.drift} tone={d.drift.summary.drift ? 'warn' : ''} /><Stat label="Not in inventory" value={d.drift.summary.not_in_inventory} tone={d.drift.summary.not_in_inventory ? 'warn' : ''} /></div>
       <Table rowKey="id" size="small" dataSource={d.drift.rows} pagination={pager(25, (d.drift.rows)?.length ?? 0)} scroll={{ x: 'max-content' }}
