@@ -9,7 +9,6 @@ import { Attention, BarList, COLORS, Grid, Hero, Key, Panel, Ring, Rings, Sectio
 
 const TITLE = { vmware: 'VMware estate', proxmox: 'Proxmox estate', hyperv: 'Windows Hypervisor estate' };
 const BIG_LABEL = { vmware: 'VMs discovered across vCenter and ESXi', proxmox: 'VMs discovered across the Proxmox servers', hyperv: 'VMs discovered across the Hyper-V hosts' };
-const SERVER_WORD = { vmware: 'vCenter and ESXi servers', proxmox: 'Proxmox servers', hyperv: 'Hyper-V hosts' };
 const HOST_WORD = { vmware: 'ESXi hosts', proxmox: 'nodes', hyperv: 'hosts' };
 const OFF_WORD = { vmware: 'Powered off', proxmox: 'Stopped', hyperv: 'Off' };
 const OTHER_WORD = { vmware: 'Suspended', proxmox: 'Paused', hyperv: 'Paused or other' };
@@ -20,17 +19,20 @@ const BLUE = '#007DE7';
 const isDefaultName = (n) => /^localhost(\.|$)/i.test(String(n || ''));
 /** on / off / other for a power state of any of the three platforms (POWERED_ON, running, Running ...). */
 const powerOf = (s) => (/^(powered_on|running|on)$/i.test(String(s)) ? 'on' : /^(powered_off|stopped|off|saved)$/i.test(String(s)) ? 'off' : 'other');
-/** Windows blue, Linux and the rest of the Unix family lavender, unknown grey. */
-const osColor = (name) => (/^(windows|win\d|w2k|wxp|wvista)/i.test(String(name)) ? BLUE : /^(other|unknown|-)$/i.test(String(name)) ? COLORS.gry : COLORS.lav);
+/** Windows blue (VMware says "Microsoft Windows Server ...", Proxmox "win10"), Linux and the rest of the Unix family lavender, unknown grey. */
+const osColor = (name) => (/windows|^(win\d|w2k|wxp|wvista)/i.test(String(name)) ? BLUE : /^(other( \((32|64)-bit\))?|unknown|-)$/i.test(String(name).trim()) ? COLORS.gry : COLORS.lav);
+/** "1 Hyper-V host", "3 Hyper-V hosts". */
+const SERVER_NOUN = { vmware: ['vCenter or ESXi server', 'vCenter and ESXi servers'], proxmox: ['Proxmox server', 'Proxmox servers'], hyperv: ['Hyper-V host', 'Hyper-V hosts'] };
 
 export default function DiscoveryDashboard({ type, data: d }) {
   const { logo_data_url } = useBranding();
   const [serverBy, setServerBy] = useState('n'); const [hostBy, setHostBy] = useState('n'); const [q, setQ] = useState('');
+  const [picked, setPicked] = useState(null);   // a server chosen by clicking its bar: the list then shows exactly that server, not every name containing the text
   const listRef = useRef(null);
   const t = d.totals; const servers = d.by_server || [];
   const asof = d.servers && d.servers.last_discovery_at ? `Last discovery ${dayjs(d.servers.last_discovery_at).format('ddd D MMM YYYY, HH:mm')}.` : 'No discovery has finished yet.';
 
-  const rows = useMemo(() => servers.filter((s) => !q || String(s.name).toLowerCase().includes(q.trim().toLowerCase())), [servers, q]);
+  const rows = useMemo(() => servers.filter((s) => (picked !== null ? String(s.name) === picked : !q || String(s.name).toLowerCase().includes(q.trim().toLowerCase()))), [servers, q, picked]);
   if (!t.total) return (
     <><Hero title={TITLE[type]} logo={logo_data_url} asof={asof}>No VMs have been discovered yet. Add a server on the Servers tab and run a discovery, or save a record for a host on its inventory page.</Hero></>
   );
@@ -48,7 +50,9 @@ export default function DiscoveryDashboard({ type, data: d }) {
   const hasCluster = (d.by_cluster || []).length > 0;
   const hostsTitle = HOST_WORD[type].charAt(0).toUpperCase() + HOST_WORD[type].slice(1);
   const switcher = (value, onChange) => <Segmented size="small" value={value} onChange={onChange} options={METRICS} />;
-  const pick = (r) => { setQ(String(r.name)); if (listRef.current && listRef.current.scrollIntoView) listRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
+  // The share in a tooltip is against the whole estate, whichever measure the chart is ranked by.
+  const TOT = { n: t.total, cpus: t.cpus, memory_gb: Math.round(t.memory_mb / 1024), with_snapshots: t.with_snapshots, off: t.off };
+  const pick = (r) => { setPicked(String(r.name)); setQ(String(r.name)); if (listRef.current && listRef.current.scrollIntoView) listRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
 
   return (
     <div className="dx">
@@ -58,7 +62,8 @@ export default function DiscoveryDashboard({ type, data: d }) {
           { value: dec1(t.total ? t.cpus / t.total : 0), label: 'vCPUs per VM' }, { value: dec1(servers.length ? t.total / servers.length : 0), label: 'VMs per server' },
           { value: int(t.missing), label: 'not seen last run' },
         ]}>
-        They sit on <b>{int(servers.length)}</b> {SERVER_WORD[type]}, and <b>{pct(on, t.total)}</b> are powered on. Only <b>{int(inInv)}</b> match the inventory.
+        {t.total === 1 ? 'It sits' : 'They sit'} on <b>{int(servers.length)}</b> {SERVER_NOUN[type][servers.length === 1 ? 0 : 1]}, and <b>{pct(on, t.total)}</b> {t.total === 1 ? 'is' : 'are'} powered on.
+        {' '}{!checked ? null : inInv === checked ? <>{checked === 1 ? 'It matches' : <>All <b>{int(inInv)}</b> match</>} the inventory.</> : inInv === 0 ? 'None match the inventory.' : <>Only <b>{int(inInv)}</b> match the inventory.</>}
       </Hero>
 
       <Section title="Estate health" lede="Four questions about the same set of VMs. Orange marks the slice that needs attention.">
@@ -90,7 +95,7 @@ export default function DiscoveryDashboard({ type, data: d }) {
       <Section title="Servers" lede="Click a bar to filter the server list below.">
         <Grid>
           <Panel title="Busiest servers" note="Ranked by the measure on the right, top 15. Orange: still has a default localhost name." right={switcher(serverBy, setServerBy)}>
-            <BarList rows={servers} value={serverBy} limit={15} unit={UNIT[serverBy]} flag={(r) => isDefaultName(r.name)} onPick={pick} />
+            <BarList rows={servers} value={serverBy} limit={15} total={TOT[serverBy]} unit={UNIT[serverBy]} flag={(r) => isDefaultName(r.name)} onPick={pick} />
             <Key items={[{ label: 'Named server', color: COLORS.lav }, { label: 'Default localhost name', color: COLORS.tan }]} />
           </Panel>
           <Panel title="How big are the servers?" note="Number of servers by VM count, split by naming">
@@ -110,15 +115,15 @@ export default function DiscoveryDashboard({ type, data: d }) {
       <Section title={hasCluster ? `${hostsTitle} and clusters` : hostsTitle}>
         <Grid>
           <Panel title={`Busiest ${HOST_WORD[type]}`} note="Grouped by host name, top 15" right={switcher(hostBy, setHostBy)}>
-            <BarList rows={d.by_host} value={hostBy} limit={15} unit={UNIT[hostBy]} flag={(r) => isDefaultName(r.name)} />
+            <BarList rows={d.by_host} value={hostBy} limit={15} total={TOT[hostBy]} unit={UNIT[hostBy]} flag={(r) => isDefaultName(r.name)} />
           </Panel>
-          {hasCluster && <Panel title="Clusters" note="VMs per cluster, top 10"><BarList rows={d.by_cluster} /></Panel>}
+          {hasCluster && <Panel title="Clusters" note="VMs per cluster, top 10"><BarList rows={d.by_cluster} limit={10} total={t.total} /></Panel>}
         </Grid>
       </Section>
 
       <Section title="Server list">
         <div className="dx-card" ref={listRef}>
-          <Input allowClear placeholder="Filter servers" style={{ maxWidth: 320 }} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter servers" />
+          <Input allowClear placeholder="Filter servers" style={{ maxWidth: 320 }} value={q} onChange={(e) => { setPicked(null); setQ(e.target.value); }} aria-label="Filter servers" />
           <p className="dx-note" style={{ margin: '8px 0 0' }}>Showing <b>{int(rows.length)}</b> of <b>{int(servers.length)}</b> servers</p>
           <div className="dx-tablebox">
             <Table size="small" rowKey="name" dataSource={rows} pagination={pager(10, rows.length)} scroll={{ x: 'max-content' }}

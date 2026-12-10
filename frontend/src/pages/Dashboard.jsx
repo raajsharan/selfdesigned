@@ -5,11 +5,11 @@ import dayjs from 'dayjs';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
-import { Attention, BarList, COLORS, Donut, Grid, Hero, Kpi, Kpis, Panel, Section, StackBar, int, pct } from '../components/dashkit';
+import { Attention, BarList, COLORS, Donut, Grid, Hero, Kpi, Kpis, PALETTE, Panel, Section, StackBar, int, pct } from '../components/dashkit';
 
 const PLATFORMS = [['vmware', 'VMware', '/vmware'], ['proxmox', 'Proxmox', '/proxmox'], ['hyperv', 'Windows Hypervisor', '/hyperv']];
 const STALE_DAYS = 3;   // a discovery that has not finished for this long is worth a look
-const MIG_COLOR = { Migrated: COLORS.lav, Pending: COLORS.gry, 'In Progress': COLORS.tan };
+const MIG_COLOR = { Migrated: COLORS.lav, Pending: COLORS.gry, 'In Progress': COLORS.tan, Blocked: PALETTE[3] };
 
 export default function Dashboard() {
   const [d, setD] = useState(null);
@@ -63,8 +63,8 @@ export function DashboardView({ d }) {
           <Panel title="Locations" note="Live records per location"><BarList rows={d.spread.location} unit="records" /></Panel>
           <Panel title="Records per page" note="Live records on each inventory page"><BarList rows={d.inventories.map((i) => ({ name: i.label, n: i.active }))} unit="records" /></Panel>
           <Panel title="Discovered VMs" note="VMs found by each discovery"><StackBar parts={servers.map((p, i) => ({ label: p.label, value: p.vms, color: [COLORS.lav, COLORS.tan, COLORS.gry][i] }))} empty="No VMs discovered yet." /></Panel>
-          {m.total > 0 && <Panel title="VM migration" note="All projects"><StackBar parts={(m.by_status || []).map((r) => ({ label: r.name, value: r.n, color: MIG_COLOR[r.name] }))} /></Panel>}
-          <Panel title="Tenable data" note="The current vulnerability import"><p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>{d.tenable ? `${int(d.tenable.row_count)} assets imported ${dayjs(d.tenable.imported_at).format('D MMM YYYY, HH:mm')}` : 'No Tenable import yet. Import a file on the Tenable Report page.'}</p></Panel>
+          {m.total > 0 && <Panel title="VM migration" note="All projects"><StackBar parts={(m.by_status || []).map((r, i) => ({ label: r.name, value: r.n, color: MIG_COLOR[r.name] || PALETTE[(4 + i) % PALETTE.length] }))} /></Panel>}
+          {has('tenable') && <Panel title="Tenable data" note="The current vulnerability import"><p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>{d.tenable ? `${int(d.tenable.row_count)} assets imported ${dayjs(d.tenable.imported_at).format('D MMM YYYY, HH:mm')}` : 'No Tenable import yet. Import a file on the Tenable Report page.'}</p></Panel>}
         </Grid>
       </Section>
 

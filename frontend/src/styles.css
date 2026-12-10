@@ -288,12 +288,14 @@ body { -webkit-font-smoothing: antialiased; }
 .dx-kv { font-size: 28px; line-height: 1.1; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text); }
 .dx-kl { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .dx-kn { font-size: 12px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
-.dx-atts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.dx-atts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .dx-att { border-top: 4px solid #FF7347; }
 .dx-att h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .dx-att p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .dx-att b { color: var(--text); font-variant-numeric: tabular-nums; }
-.dx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.dx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+.dx-card { min-width: 0; }
+.dx-card-head > .ant-segmented { max-width: 100%; overflow-x: auto; }
 .dx-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .dx-card h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .dx-note { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
@@ -326,7 +328,8 @@ body { -webkit-font-smoothing: antialiased; }
 .dx-rib b { display: block; font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .dx-lede { margin: -4px 0 12px; font-size: 13px; color: var(--muted); max-width: 70ch; line-height: 1.5; }
 /* rings: one question each */
-.dx-rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.dx-rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 12px; }
+.dx-kpi.link:focus-visible, .dx-br.click:focus-visible { outline: 2px solid #876BCF; outline-offset: 2px; border-radius: 4px; }
 .dx-ring { display: flex; flex-direction: column; align-items: center; }
 .dx-ringsvg { display: block; margin: 4px auto 10px; max-width: 100%; }
 .dx-rbig { font-size: 26px; font-weight: 500; fill: var(--text); } .dx-rsm { font-size: 11px; fill: var(--muted); }

@@ -154,8 +154,8 @@ module.exports = function buildDiscoveryController(typeKey) {
       by_state: await q(`SELECT COALESCE(state,'unknown') AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC`),
       by_server: await q(`SELECT server_name AS name, ${sums} FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 300`),
       by_os: await q(`SELECT COALESCE(os,'Unknown') AS name, COUNT(*)::int AS n FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 10`),
-      by_host: await q(`SELECT COALESCE(host,'Unknown') AS name, ${sums} FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 15`),
-      by_cluster: await q(`SELECT cluster AS name, ${sums} FROM (${T.view}) t WHERE cluster IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10`) });
+      by_host: await q(`SELECT COALESCE(host,'Unknown') AS name, ${sums} FROM (${T.view}) t GROUP BY 1 ORDER BY 2 DESC LIMIT 300`),
+      by_cluster: await q(`SELECT cluster AS name, ${sums} FROM (${T.view}) t WHERE cluster IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 300`) });
   };
 
   const drift = async (req, res) => {

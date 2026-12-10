@@ -30,7 +30,8 @@ export const Section = ({ title, lede, children }) => <><h2 className="dx-h2">{t
 /** tone: '' | 'ok' (lavender edge) | 'warn' (orange edge) */
 export function Kpi({ value, label, note, tone = '', onClick }) {
   return (
-    <div className={`dx-kpi ${tone}${onClick ? ' link' : ''}`} onClick={onClick} role={onClick ? 'link' : undefined}>
+    <div className={`dx-kpi ${tone}${onClick ? ' link' : ''}`} onClick={onClick} role={onClick ? 'link' : undefined} tabIndex={onClick ? 0 : undefined}
+      onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(e); } } : undefined}>
       <div className="dx-kv">{value}</div><div className="dx-kl">{label}</div>{note ? <div className="dx-kn">{note}</div> : null}
     </div>
   );
@@ -106,7 +107,8 @@ export function StackRows({ rows, noun = (n) => (n === 1 ? 'server' : 'servers')
 /** A colour key under a chart: items [{ label, color }]. */
 export const Key = ({ items }) => <div className="dx-leg dx-key">{items.map((i) => <span key={i.label}><i className="dx-dot sq" style={{ background: i.color }} />{i.label}</span>)}</div>;
 
-const colorOf = (p, i) => p.color || PALETTE[i % PALETTE.length];
+/** The bucket the backend adds for everything past the top few ("Everything else") is always neutral, so it never repeats a real slice's colour. */
+const colorOf = (p, i) => p.color || (p.label === 'Everything else' ? '#C7CCD6' : PALETTE[i % PALETTE.length]);
 function Legend({ parts, total }) {
   return (
     <div className="dx-leg">
@@ -145,10 +147,11 @@ export function Ring({ parts, big, small, unit = 'VMs', size = 150, empty = 'Not
         <circle cx="75" cy="75" r={r} fill="none" stroke="rgba(128,128,128,.16)" strokeWidth="18" />
         <g transform="rotate(-90 75 75)">
           {list.map((p) => {
-            const len = (Number(p.value) / total) * c; const draw = Math.max(0, len - gap);
+            // a slice is never thinner than about 3px, so a handful of snapshots among thousands of VMs still shows; it is centred on its true arc
+            const len = (Number(p.value) / total) * c; const draw = Math.max(3, len - gap); const start = off + (len - draw) / 2;
             const el = (
               <Tooltip key={p.label} title={`${p.label}: ${int(p.value)} ${unit} (${pct(p.value, total)})`}>
-                <circle cx="75" cy="75" r={r} fill="none" stroke={p.color} strokeWidth="18" strokeDasharray={`${draw} ${c - draw}`} strokeDashoffset={-off} />
+                <circle cx="75" cy="75" r={r} fill="none" stroke={p.color} strokeWidth="18" strokeDasharray={`${draw} ${c - draw}`} strokeDashoffset={-start} />
               </Tooltip>); off += len; return el;
           })}
         </g>
