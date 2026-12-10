@@ -33,18 +33,27 @@ const once = (key, fn) => {
 // How a host is reached: SSH (OpenSSH Server) when its port 22 answers, otherwise WinRM, which Windows Server has on by default (HTTPS 5986, else HTTP 5985).
 // The ports are tried first with a plain TCP connect, so a host with nothing listening says so at once instead of after a slow Ansible failure.
 const PORTS = { ssh: 22, winrmHttps: 5986, winrmHttp: 5985 };
+// WinRM over plain HTTP (5985) keeps the payload encrypted but not the NTLM handshake: HYPERV_WINRM_HTTP=off refuses it, and HYPERV_WINRM_VERIFY_CERT=true checks
+// the certificate on HTTPS (the default accepts the self-signed one Windows creates).
+const probeMs = () => Math.max(1000, parseInt(process.env.HYPERV_PROBE_MS, 10) || 5000);
 const internals = {
-  probe: (host, port, ms = 3000) => new Promise((resolve) => {
+  /** Resolves true when the port accepts a connection, else the reason: 'ENOTFOUND' (name does not resolve), 'ECONNREFUSED', 'timeout' ... */
+  probe: (host, port, ms = probeMs()) => new Promise((resolve) => {
     const s = net.connect({ host, port }); let done = false;
-    const end = (ok) => { if (!done) { done = true; s.destroy(); resolve(ok); } };
-    s.setTimeout(ms); s.once('connect', () => end(true)); s.once('timeout', () => end(false)); s.once('error', () => end(false));
+    const end = (r) => { if (!done) { done = true; s.destroy(); resolve(r); } };
+    s.setTimeout(ms); s.once('connect', () => end(true)); s.once('timeout', () => end('timeout')); s.once('error', (e) => end((e && e.code) || 'error'));
   }),
 };
 async function transportOf(host) {
-  if (await internals.probe(host, PORTS.ssh)) return { name: 'SSH', winrm: null };
-  if (await internals.probe(host, PORTS.winrmHttps)) return { name: `WinRM (HTTPS ${PORTS.winrmHttps})`, winrm: { port: PORTS.winrmHttps, https: true } };
-  if (await internals.probe(host, PORTS.winrmHttp)) return { name: `WinRM (HTTP ${PORTS.winrmHttp})`, winrm: { port: PORTS.winrmHttp, https: false } };
-  throw new Error(`Nothing answers on ${host}: not on SSH (port ${PORTS.ssh}) and not on WinRM (ports ${PORTS.winrmHttps} and ${PORTS.winrmHttp}). Start OpenSSH Server or WinRM on the host (WinRM: run "winrm quickconfig" in an elevated prompt) and allow that port in the Windows firewall.`);
+  const tried = [];
+  const open = async (port) => { const r = await internals.probe(host, port); if (r !== true) tried.push(r || 'closed'); return r === true; };
+  if (await open(PORTS.ssh)) return { name: 'SSH', winrm: null };
+  if (tried[0] === 'ENOTFOUND' || tried[0] === 'EAI_AGAIN') throw new Error(`The host name "${host}" could not be resolved. Check the address of the server.`);
+  if (await open(PORTS.winrmHttps)) return { name: `WinRM (HTTPS ${PORTS.winrmHttps})`, winrm: { port: PORTS.winrmHttps, https: true } };
+  const httpOff = process.env.HYPERV_WINRM_HTTP === 'off';
+  if (!httpOff && (await open(PORTS.winrmHttp))) return { name: `WinRM (HTTP ${PORTS.winrmHttp})`, winrm: { port: PORTS.winrmHttp, https: false } };
+  const slow = tried.length && tried.every((t) => t === 'timeout');
+  throw new Error(`${slow ? `No answer from ${host} (timed out). It may be off, unreachable from this server, or a firewall is dropping the connection.` : `Nothing answers on ${host}`}: not on SSH (port ${PORTS.ssh}) and not on WinRM (${httpOff ? `port ${PORTS.winrmHttps}` : `ports ${PORTS.winrmHttps} and ${PORTS.winrmHttp}`}). Start OpenSSH Server or WinRM on the host (WinRM: run "winrm quickconfig" in an elevated prompt) and allow that port in the Windows firewall.`);
 }
 
 /** Run the playbook against a server row; throws a readable Error when it did not work. Resolves to { data, via }. */

@@ -66,7 +66,7 @@ function failure(text) {
   const own = flat.match(/^AGENT_ERROR:\s*(.+)$/);
   if (own) return { kind: 'failed', msg: own[1].slice(0, 300) };
   const msg = flat.slice(0, 300);
-  if (/permission denied|authentication (failed|failure)|auth(entication)? error|invalid credentials|unauthorized|access is denied|logon failure|401|incorrect password|sudo: .*password|missing sudo password/i.test(msg)) return { kind: 'login_failed', msg };
+  if (/permission denied|authentication (failed|failure)|auth(entication)? error|invalid credentials|credentials were rejected|rejected by the server|unauthorized|access is denied|logon failure|401|incorrect password|sudo: .*password|missing sudo password/i.test(msg)) return { kind: 'login_failed', msg };
   if (/unreachable|timed out|no route|connection (refused|reset|closed)|name or service not known|could not resolve/i.test(msg)) return { kind: 'unreachable', msg };
   return { kind: 'failed', msg };
 }
@@ -88,7 +88,7 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payloa
     const win = asset.os === 'windows';
     const sshArgs = winrm ? '' : `-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${await knownHostsFor(dir)}`;
     const conn = win && winrm
-      ? { ansible_connection: 'winrm', ansible_port: winrm.port, ansible_winrm_scheme: winrm.https ? 'https' : 'http', ansible_winrm_transport: 'ntlm', ansible_winrm_server_cert_validation: 'ignore', ansible_winrm_operation_timeout_sec: 60, ansible_winrm_read_timeout_sec: 90 }
+      ? { ansible_connection: 'winrm', ansible_port: winrm.port, ansible_winrm_scheme: winrm.https ? 'https' : 'http', ansible_winrm_transport: 'ntlm', ansible_winrm_server_cert_validation: process.env.HYPERV_WINRM_VERIFY_CERT === 'true' ? 'validate' : 'ignore', ansible_winrm_operation_timeout_sec: 60, ansible_winrm_read_timeout_sec: 90 }
       : win
       ? { ansible_connection: 'ssh', ansible_port: 22, ansible_shell_type: 'powershell', ansible_ssh_common_args: sshArgs }
       : { ansible_connection: 'ssh', ansible_port: 22, ansible_become: true, ansible_become_password: asset.password, ansible_ssh_common_args: sshArgs };
