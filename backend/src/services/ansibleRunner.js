@@ -9,6 +9,27 @@ const { bad } = require('../utils/httpError');
 
 const KNOWN_HOSTS = process.env.NESSUS_KNOWN_HOSTS || path.resolve(__dirname, '../../../var/nessus_known_hosts');
 const TIMEOUT_MS = 15 * 60 * 1000;
+let warnedKnownHosts = false;
+
+/**
+ * The file that remembers the SSH host keys. It is the shared one (NESSUS_KNOWN_HOSTS, default <app>/../var/nessus_known_hosts) when its folder exists or can be
+ * created and written by the service user; otherwise a file inside this run's own temp folder, so a server whose folder cannot be written still works (host keys are
+ * then accepted anew on every run). Never fails the run.
+ */
+async function knownHostsFor(runDir) {
+  const folder = path.dirname(KNOWN_HOSTS);
+  try {
+    await fs.promises.mkdir(folder, { recursive: true });
+    await fs.promises.access(folder, fs.constants.W_OK);
+    return KNOWN_HOSTS;
+  } catch (e) {
+    if (!warnedKnownHosts) {
+      warnedKnownHosts = true;
+      console.warn(`[ansible] ${folder} cannot be used (${e.code || e.message}): SSH host keys are not remembered between runs. Create that folder for the service user (and allow it in the service's ReadWritePaths), or set NESSUS_KNOWN_HOSTS, to remember them.`);
+    }
+    return path.join(runDir, 'known_hosts');
+  }
+}
 const WIN_DIR = /^[A-Za-z]:\\(?:[A-Za-z0-9 _.-]+\\?)*$/;
 const POSIX_DIR = /^\/[A-Za-z0-9 _./-]{1,200}$/;
 
@@ -65,7 +86,7 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payloa
     if (!/^[A-Za-z0-9._@\\ -]{1,64}$/.test(String(asset.username || '')) || String(asset.username).startsWith('-')) throw bad('The saved username has characters that cannot be used for an SSH login (letters, digits and . _ @ \\ - only)');
     if (/\{\{|\{%|\{#/.test(`${asset.username}${asset.password}`)) throw bad('The saved login contains "{{", "{%" or "{#", which Ansible would treat as a template. Change the password, or log in to this host another way.');
     const win = asset.os === 'windows';
-    const sshArgs = `-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${KNOWN_HOSTS}`;
+    const sshArgs = `-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${await knownHostsFor(dir)}`;
     const conn = win
       ? { ansible_connection: 'ssh', ansible_port: 22, ansible_shell_type: 'powershell', ansible_ssh_common_args: sshArgs }
       : { ansible_connection: 'ssh', ansible_port: 22, ansible_become: true, ansible_become_password: asset.password, ansible_ssh_common_args: sshArgs };
@@ -73,10 +94,12 @@ async function runPlaybook({ playbook, marker, asset, vars, secrets = [], payloa
     const inv = path.join(dir, 'inventory.ini'); const varsFile = path.join(dir, 'vars.json');
     await fs.promises.writeFile(inv, `[${win ? 'windows' : 'linux'}]\ntarget ansible_host=${asset.host}\n`, { mode: 0o600 });
     await fs.promises.writeFile(varsFile, JSON.stringify(all), { mode: 0o600 });
-    await fs.promises.mkdir(path.dirname(KNOWN_HOSTS), { recursive: true });
+    // Ansible's own scratch folders live in this run's temp folder too: the service user may have no writable home (systemd ProtectHome / ProtectSystem).
+    const local = path.join(dir, 'ansible-local'); const cp = path.join(dir, 'cp');
+    await fs.promises.mkdir(local, { mode: 0o700 }); await fs.promises.mkdir(cp, { mode: 0o700 });
 
     const out = await new Promise((resolve) => execFile(process.env.ANSIBLE_PLAYBOOK || 'ansible-playbook', ['-i', inv, playbook, '-e', `@${varsFile}`, '--limit', 'target'], {
-      timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ANSIBLE_NOCOLOR: '1', ANSIBLE_RETRY_FILES_ENABLED: '0', ANSIBLE_LOCALHOST_WARNING: 'False' },
+      timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ANSIBLE_NOCOLOR: '1', ANSIBLE_RETRY_FILES_ENABLED: '0', ANSIBLE_LOCALHOST_WARNING: 'False', ANSIBLE_LOCAL_TEMP: local, ANSIBLE_SSH_CONTROL_PATH_DIR: cp },
     }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') })));
     const log = scrub(`${out.stdout}${out.stderr ? `\n${out.stderr}` : ''}`);
 

@@ -17,6 +17,8 @@ RestartSec=5
 
 # Hardening: the service only needs to write backups, and the var folder (the Nessus Windows setup file uploaded from the website, pinned SSH host keys).
 # Create the folder once:  sudo install -d -o inventory -g inventory -m 0700 /opt/inventory/var
+# (It sits next to the backend folder: for an app installed in /asset_invent it is /asset_invent/var, and that path goes into ReadWritePaths below.
+#  Without it discovery and installs still run, but SSH host keys are not remembered between runs and setup files cannot be uploaded.)
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
