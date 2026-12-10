@@ -5,16 +5,25 @@ const { encrypt, decrypt } = require('../utils/crypto');
 const { getSetting } = require('./settingsService');
 const { loginFields } = require('./hostnameRenameService');
 const { audit } = require('./auditService');
+const { validHost } = require('../utils/hostName');
 
 /** Which discovery an OS Type value belongs to: 'vmware', 'proxmox', 'hyperv' (Windows whose OS Version says Hyper-V) or null. */
-const kindOf = (os, version) => (/proxmox/i.test(os || '') ? 'proxmox' : /esxi|vmware|vcenter|vsphere/i.test(os || '') ? 'vmware' : /windows/i.test(os || '') && /hyper-?v/i.test(version || '') ? 'hyperv' : null);
+const kindOf = (os, version) => (/proxmox/i.test(os || '') ? 'proxmox' : /esxi|vmware|vcenter|vsphere/i.test(os || '') ? 'vmware' : /windows/i.test(os || '') && /\bhyper-?v\b/i.test(version || '') ? 'hyperv' : null);
 const TABLE = { vmware: 'vmware_servers', proxmox: 'proxmox_servers', hyperv: 'hyperv_servers' };
-/** The record's OS Version: the page's field that is called that (pages rarely give it a role). Without such a field, any text value that says Hyper-V counts. */
+/** The record's OS Version: the page's field that is called that (pages rarely give it a role; "BIOS Version" is not it). A page without such a field has no OS Version. */
 function osVersionOf(page, rec) {
   const fields = (page.config.fields || []).filter((x) => x.type !== 'password');
-  const f = fields.find((x) => /^(os[\s_-]*version|operating[\s_-]*system[\s_-]*version)$/i.test(String(x.label || x.key).trim())) || fields.find((x) => /os[\s_-]*version/i.test(`${x.key} ${x.label || ''}`));
-  if (f) return String((rec.data || {})[f.key] ?? '');
-  return fields.map((x) => (rec.data || {})[x.key]).filter((v) => typeof v === 'string').find((v) => /hyper-?v/i.test(v)) || '';
+  const exact = (x) => /^(os[\s_-]*version|operating[\s_-]*system[\s_-]*version)$/i.test(String(x.label || x.key).trim());
+  const loose = (x) => /(^|[^a-z0-9])(os|operating[\s_-]*system)[\s_-]*version/i.test(`${x.label || ''}`) || /^(os[\s_-]*version|operating[\s_-]*system[\s_-]*version)$/i.test(String(x.key));
+  const f = fields.find(exact) || fields.find(loose);
+  return f ? String((rec.data || {})[f.key] ?? '') : '';
+}
+/** Windows hypervisors are taken from the "Virtual Env. Records" page only. */
+const isVenvPage = (page) => /virtual[\s_-]*env/i.test(`${page.title || ''} ${page.slug || ''}`);
+/** A saved login that is not usable yet (placeholder or empty): the server was registered without it. */
+function loginMissing(s) {
+  if (!String(s.username || '').trim() || s.username === NONE) return true;
+  try { return decrypt(s.password_encrypted) === NONE; } catch { return true; }
 }
 const NONE = '-';   // stored for a login that is not known yet (the column cannot be empty); the server stays disabled until it is replaced
 const LABEL = { vmware: 'VMware Discovery', proxmox: 'Proxmox Discovery', hyperv: 'Windows Hypervisor' };
@@ -32,9 +41,15 @@ async function freeName(table, base) {
  */
 async function sync(req, page, rec) {
   const kind = kindOf(rec.os_type, osVersionOf(page, rec));
-  if (!kind || rec.is_decommissioned || rec.is_deleted) return null;
+  const gone = !kind || rec.is_decommissioned || rec.is_deleted;
+  if (gone || (kind === 'hyperv' && !isVenvPage(page))) {
+    // A record that was registered as a Hyper-V host and no longer is one: its server stops being discovered and is detached from the record (enable it again to keep it as a manual server).
+    if (gone && rec.id) await db.query('UPDATE hyperv_servers SET enabled = FALSE, record_id = NULL, last_error = $2 WHERE record_id = $1', [rec.id, 'The record on Virtual Env. Records is no longer a Windows Hyper-V host (OS Type or OS Version changed), so discovery was switched off. Enable it here to keep this server.']);
+    return null;
+  }
   const table = TABLE[kind]; const host = String(rec.ip_address || '').trim();
   if (!host) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: the record has no IP address.` };
+  if (!validHost(host)) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: "${host.slice(0, 60)}" is not a usable host name or IP address (no loopback or link-local addresses).` };
 
   const cfg = await getSetting('hostname_pattern', {});
   const { user: uf, password: pf } = loginFields(page.config.fields || [], cfg);
@@ -53,7 +68,7 @@ async function sync(req, page, rec) {
       const name = await freeName(table, rec.hostname || rec.vm_name || host);
       const { rows } = kind === 'hyperv'
         ? await db.query('INSERT INTO hyperv_servers (name, host, username, password_encrypted, enabled, last_error, record_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-          [name, host, username || NONE, encrypt(password || NONE), complete, why && `Login missing: ${why}, then enable the server here.`, rec.id])
+          [name, host, username, encrypt(password || NONE), complete, why && `Login missing: ${why}, then enable the server here.`, rec.id])
         : await db.query(
           `INSERT INTO vmware_servers (name, host, username, password_encrypted, verify_ssl, is_standalone_esxi, enabled, last_error, record_id)
            VALUES ($1,$2,$3,$4,FALSE,$5,$6,$7,$8) RETURNING id`, [name, host, username, encrypt(password || NONE), /esxi/i.test(rec.os_type), complete, why && `Login missing: ${why}, then enable the server here.`, rec.id]);
@@ -62,12 +77,15 @@ async function sync(req, page, rec) {
       return { kind, action: 'created', id: rows[0].id, message: complete ? `Added to ${LABEL[kind]} as "${name}"; the first discovery is running.` : `Added to ${LABEL[kind]} as "${name}" but disabled: ${why}.` };
     }
     // Registered earlier from this record: follow its IP address, and finish a login that was missing.
+    // The saved login only ever goes to the address it was saved with: a server whose login works is moved to the record's new address
+    // only together with the login saved on the record (a user who may view passwords), never alone.
     const sets = []; const v = [];
-    if (found.host !== host) { v.push(host); sets.push(`host = $${v.length}`); }
-    const incomplete = !found.enabled && /^Login missing/.test(found.last_error || '');
-    if (incomplete && complete) { v.push(username); sets.push(`username = $${v.length}`); v.push(encrypt(password)); sets.push(`password_encrypted = $${v.length}`); sets.push('enabled = TRUE', 'last_error = NULL'); }
-    if (found.host !== host && !(incomplete && complete) && password) { v.push(username || found.username); sets.push(`username = $${v.length}`); v.push(encrypt(password)); sets.push(`password_encrypted = $${v.length}`); }   // a moved server needs its secret again
-    if (!sets.length) return { kind, action: 'unchanged', id: found.id };
+    const moved = found.host !== host; const incomplete = !found.enabled && loginMissing(found);
+    const setLogin = () => { v.push(username || found.username); sets.push(`username = $${v.length}`); v.push(encrypt(password)); sets.push(`password_encrypted = $${v.length}`); };
+    if (incomplete && complete) { if (moved) { v.push(host); sets.push(`host = $${v.length}`); } setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }
+    else if (moved && password) { v.push(host); sets.push(`host = $${v.length}`); setLogin(); }
+    else if (moved && incomplete) { v.push(host); sets.push(`host = $${v.length}`); }   // nothing secret to protect yet
+    if (!sets.length) return moved ? { kind, action: 'unchanged', id: found.id, message: `The record's IP address changed, but "${found.name}" keeps its old address until a user who may view passwords saves the record (its login is never sent to a new address on its own).` } : { kind, action: 'unchanged', id: found.id };
     v.push(found.id); await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${v.length}`, v);
     audit(req, 'update', `${kind}_server`, found.id, { name: found.name, source: 'inventory record' });
     if (incomplete && complete) require(kind === 'hyperv' ? './hypervService' : './vmwareService').discover(found.id).catch(() => {});
@@ -101,14 +119,14 @@ async function safeSync(req, page, rec) {
 async function syncExisting(req) {
   const { rows } = await db.query(`SELECT r.*, p.slug, p.title, p.config FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
     WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND p.kind = 'records' AND r.os_type ILIKE '%windows%'`);
-  const out = { checked: 0, created: 0, updated: 0, exists: 0, skipped: 0, notes: [] };
+  const out = { checked: 0, created: 0, updated: 0, unchanged: 0, exists: 0, skipped: 0, notes: [] };
   for (const r of rows) {
     const page = { slug: r.slug, title: r.title, config: r.config };
-    if (!req.user.pages.has(`page:${r.slug}`) || !/virtual[\s_-]*env/i.test(`${r.title} ${r.slug}`) || kindOf(r.os_type, osVersionOf(page, r)) !== 'hyperv') continue;
+    if (!req.user.pages.has(`page:${r.slug}`) || !isVenvPage(page) || kindOf(r.os_type, osVersionOf(page, r)) !== 'hyperv') continue;
     out.checked++;
     const x = await safeSync(req, page, r); const who = r.hostname || r.vm_name || r.ip_address || r.id;
     if (!x) continue;
-    if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; else if (x.action === 'exists') out.exists++; else if (x.action === 'skipped') out.skipped++;
+    if (x.action === 'unchanged') out.unchanged++; else if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; else if (x.action === 'exists') out.exists++; else if (x.action === 'skipped') out.skipped++;
     if (x.action === 'skipped' || (x.action === 'created' && /disabled/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
   }
   return out;

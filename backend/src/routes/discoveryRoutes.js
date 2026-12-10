@@ -6,9 +6,7 @@ const validate = require('../middleware/validate');
 const h = require('../utils/asyncHandler');
 
 const id = param('id').isInt({ min: 1 });
-// A plain host name or IPv4 address: no scheme, path, credentials or port in the host; never loopback / link-local (metadata) addresses.
-const HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
-const blockedHost = (h) => /^(localhost|0\.0\.0\.0|127\.|169\.254\.)/i.test(h);
+const { HOST_RE, blockedHost } = require('../utils/hostName');   // a plain host name or IPv4 address, never loopback / link-local
 const hostRule = body('host').optional().isString().trim().isLength({ min: 1, max: 255 }).custom((h) => HOST_RE.test(h) && !blockedHost(h)).withMessage('Enter a host name or IP address only (no http://, port or path; not localhost or a link-local address)');
 
 module.exports = (typeKey) => {
