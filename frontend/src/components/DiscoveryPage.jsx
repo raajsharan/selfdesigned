@@ -16,7 +16,7 @@ const SERVER_FIELDS = {
   vmware: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'vCenter / ESXi host', required: true, help: 'Hostname or IP, without https://' }, { name: 'username', label: 'Username', required: true },
     { name: 'password', label: 'Password', type: 'password', required: true }, { name: 'verify_ssl', label: 'Verify TLS certificate', type: 'bool', default: true },
     { name: 'is_standalone_esxi', label: 'Standalone ESXi (not managed by vCenter)', type: 'bool', default: false }, { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
-  proxmox: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'Proxmox host', required: true, help: 'Any cluster node. Hostname or IP, without https://' }, { name: 'port', label: 'Port', type: 'number', default: 8006 },
+  proxmox: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'Proxmox host', required: true, help: 'Any cluster node, or a Proxmox Datacenter Manager. Hostname or IP, without https://' }, { name: 'port', label: 'Port', type: 'number', default: 8006, help: '8006 for Proxmox VE, 8443 for a Proxmox Datacenter Manager' },
     { name: 'username', label: 'Username', help: 'e.g. root. Required unless an API token is entered below.', max: 128 },
     { name: 'realm', label: 'Realm', type: 'select', required: true, default: 'pam', options: [{ value: 'pam', label: 'PAM (Linux)' }, { value: 'pve', label: 'Proxmox VE' }, { value: 'ad', label: 'Active Directory' }, { value: 'ldap', label: 'LDAP' }] },
     { name: 'password', label: 'Password', type: 'password', help: 'Required unless an API token is entered below.' },

@@ -28,7 +28,7 @@ const TYPES = {
     needs: (b) => ((b.username && b.password) || (b.token_id && b.token_secret) ? null : 'Enter the username and password, or an API token ID and secret'),
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
-      v.cpu_count, v.memory_mb, v.node AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
+      v.cpu_count, v.memory_mb, (CASE WHEN v.remote <> '' THEN v.remote || ' / ' || COALESCE(v.node, '') ELSE v.node END) AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
       v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),

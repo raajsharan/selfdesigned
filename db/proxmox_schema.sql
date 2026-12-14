@@ -61,3 +61,8 @@ ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);
 -- The inventory record this server was registered from, remembered while the record is not a Proxmox host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
 -- detached (record_id empty) meanwhile, and switched on again when the record comes back.
 ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;
+
+-- A Proxmox Datacenter Manager lists the guests of several remotes (clusters) in one server: their VM IDs may repeat, so the remote is part of the key ('' for a Proxmox VE server).
+ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS remote VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE proxmox_vms DROP CONSTRAINT IF EXISTS proxmox_vms_server_id_vmid_type_key;
+CREATE UNIQUE INDEX IF NOT EXISTS proxmox_vms_key ON proxmox_vms (server_id, remote, vmid, type);
