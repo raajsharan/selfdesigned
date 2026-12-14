@@ -170,17 +170,10 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({ summary, rows: out.slice(0, 1000) });
   };
 
+  // The Topology tab: every server with its hosts (see topologyService). The schedule is the page's, shown on each server row.
   const topology = async (req, res) => {
-    const { rows } = await db.query(`SELECT COALESCE(datacenter,'(no datacenter)') AS dc, COALESCE(cluster,'(standalone)') AS cl, COALESCE(host,'(unknown host)') AS host,
-      COUNT(*)::int AS vms, COUNT(*) FILTER (WHERE is_off)::int AS off FROM (${T.view}) t GROUP BY 1,2,3 ORDER BY 1,2,3`);
-    const tree = {};
-    for (const r of rows) {
-      const dc = (tree[r.dc] ||= { name: r.dc, vms: 0, clusters: {} });
-      const cl = (dc.clusters[r.cl] ||= { name: r.cl, vms: 0, hosts: [] });
-      cl.hosts.push({ name: r.host, vms: r.vms, off: r.off });
-      cl.vms += r.vms; dc.vms += r.vms;
-    }
-    res.json(Object.values(tree).map((d) => ({ ...d, clusters: Object.values(d.clusters) })));
+    const settings = await T.sched().getSettings().catch(() => null);
+    res.json(await require('../services/topologyService').build(typeKey, settings));
   };
 
   const snapshots = async (req, res) => {

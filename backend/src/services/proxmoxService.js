@@ -86,6 +86,62 @@ function netInfo(config) {
   return { macs, ip };
 }
 
+// ---- What the nodes report about themselves (the Topology tab). Best effort: a login that may not read it, or an API that answers differently, leaves the figures empty and never fails a discovery.
+const num = (x) => { const n = Number(x); return x !== null && x !== undefined && x !== '' && Number.isFinite(n) && n >= 0 ? n : null; };
+const mb = (bytes) => { const n = num(bytes); return n === null ? null : Math.round(n / 1048576); };
+const clip = (v, max) => { const t = v === null || v === undefined ? '' : String(v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max); return t || null; };
+const flag = (v) => v === true || Number(v) === 1 || v === '1';
+
+/** The storages that hold guest disks, as [{ id, shared, total, used }] (bytes). A storage that is off, empty or only holds ISOs and backups is left out. */
+function storagesOf(list) {
+  return (Array.isArray(list) ? list : []).map((x) => {
+    if (!x || typeof x !== 'object') return null;
+    const total = num(x.total !== undefined ? x.total : x.maxdisk); const used = num(x.used !== undefined ? x.used : x.disk);
+    const off = (x.active !== undefined && !flag(x.active)) || (x.enabled !== undefined && !flag(x.enabled));
+    if (!total || off || (x.content && !/images|rootdir/.test(String(x.content)))) return null;
+    return { id: String(x.storage || x.id || '').slice(0, 128), shared: flag(x.shared), total, used: used === null ? 0 : Math.min(used, total) };
+  }).filter(Boolean);
+}
+
+/** One node row from what Proxmox said: `item` is the list entry, `st` the node status (cpuinfo, memory, uptime) when it could be read, `stor` its storages. */
+function nodeRow(remote, item, st, stor) {
+  const cores = num(st && st.cpuinfo && st.cpuinfo.cpus) || num(item.maxcpu);
+  const load = num(st && st.cpu !== undefined ? st.cpu : item.cpu);
+  const mem = st && st.memory ? { total: st.memory.total, used: st.memory.used } : { total: item.maxmem, used: item.mem };
+  const up = num(st && st.uptime !== undefined ? st.uptime : item.uptime);
+  return { remote: clip(remote, 128) || '', node: String(item.node).slice(0, 128), status: clip(item.status, 32), cpu_model: clip(st && st.cpuinfo && st.cpuinfo.model, 255),
+    cpu_cores: cores, cpu_used: cores !== null && load !== null ? Math.round(load * cores * 1000) / 1000 : null,
+    mem_mb_total: mb(mem.total), mem_mb_used: mb(mem.used), storages: storagesOf(stor), uptime_s: up === null ? null : Math.round(up) };
+}
+
+/** Proxmox VE: the nodes of the cluster the server belongs to. null when the list could not be read (the stored nodes are then kept). */
+async function pveNodes(server) {
+  const list = await pve(server, '/nodes', true).catch(() => null);
+  if (!Array.isArray(list)) return null;
+  return inChunks(list.filter((n) => n && n.node), 4, async (n) => {
+    const online = n.status === 'online'; const name = encodeURIComponent(n.node);
+    const st = online ? await pve(server, `/nodes/${name}/status`, true).catch(() => null) : null;
+    const stor = online ? await pve(server, `/nodes/${name}/storage`, true).catch(() => null) : null;
+    return nodeRow('', n, st, stor);
+  });
+}
+
+/** Proxmox Datacenter Manager: the node and storage entries that /resources/list carries for every remote, plus (best effort) the status of each node for its CPU model. */
+async function pdmNodes(server, remotes) {
+  const jobs = [];
+  for (const rr of remotes || []) {
+    if (!rr || rr.error) continue;
+    const res = Array.isArray(rr.resources) ? rr.resources : [];
+    const storages = res.filter((x) => x && /storage$/i.test(String(x.type || '')));
+    for (const n of res) if (n && n.node && /node$/i.test(String(n.type || ''))) jobs.push({ remote: rr.remote, n, stor: storages.filter((x) => x.node === n.node) });
+  }
+  return inChunks(jobs, 4, async ({ remote, n, stor }) => {
+    const st = n.status === 'online' || n.status === undefined
+      ? await pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}/status`, true).catch(() => null) : null;
+    return nodeRow(remote, n, st && typeof st === 'object' ? st : null, stor);
+  });
+}
+
 /**
  * A Proxmox Datacenter Manager (PDM) has no /cluster/resources: it lists the guests of every remote (cluster) it manages under /resources/list and reads one guest through
  * /pve/remotes/{remote}/{qemu|lxc}/{vmid}/... . There is no guest-agent route there, so the address of a QEMU guest comes from the MAC mapping, as for a guest without an agent.
@@ -115,6 +171,7 @@ async function fetchPdmInventory(server) {
     };
   });
   vms.warnings = warnings;
+  vms.nodes = await pdmNodes(server, remotes).catch(() => null);
   return vms;
 }
 
@@ -122,7 +179,7 @@ async function fetchInventory(server) {
   let resources;
   try { resources = (await pve(server, '/cluster/resources?type=vm')) || []; }
   catch (e) { if (/\/cluster\/resources\?type=vm -> HTTP (404|501)/.test(e.message)) return fetchPdmInventory(server); throw e; }   // not a Proxmox VE: a Datacenter Manager
-  return inChunks(resources, 6, async (r) => {
+  const vms = await inChunks(resources, 6, async (r) => {
     const kind = r.type === 'lxc' ? 'lxc' : 'qemu';
     const cfg = (await pve(server, `/nodes/${r.node}/${kind}/${r.vmid}/config`, true)) || {};
     const { macs, ip: cfgIp } = netInfo(cfg);
@@ -146,6 +203,8 @@ async function fetchInventory(server) {
       snapshots: snaps.map((s) => ({ name: s.name, description: s.description || null, created_at: s.snaptime ? new Date(s.snaptime * 1000) : null })),
     };
   });
+  vms.nodes = await pveNodes(server).catch(() => null);
+  return vms;
 }
 
 async function discover(serverId) {
@@ -167,6 +226,15 @@ async function discover(serverId) {
         await c.query('DELETE FROM proxmox_snapshots WHERE vm_id = $1', [r[0].id]);
         for (const s of v.snapshots) await c.query('INSERT INTO proxmox_snapshots (vm_id, name, description, created_at) VALUES ($1,$2,$3,$4)', [r[0].id, s.name, s.description, s.created_at]);
       }
+      if (Array.isArray(vms.nodes)) {   // the nodes as they are now (null: they could not be read this time, the stored ones stay)
+        await c.query('DELETE FROM proxmox_nodes WHERE server_id = $1', [serverId]);
+        for (const n of vms.nodes) {
+          await c.query(
+            `INSERT INTO proxmox_nodes (server_id, remote, node, status, cpu_model, cpu_cores, cpu_used, mem_mb_total, mem_mb_used, storages, uptime_s, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
+             ON CONFLICT (server_id, remote, node) DO NOTHING`,
+            [serverId, n.remote, n.node, n.status, n.cpu_model, n.cpu_cores, n.cpu_used, n.mem_mb_total, n.mem_mb_used, JSON.stringify(n.storages || []), n.uptime_s]);
+        }
+      }
       const partly = vms.warnings && vms.warnings.length ? `Read, but not everything: ${vms.warnings.join('; ')}`.slice(0, 500) : null;   // a Datacenter Manager remote that could not be read
       await c.query('UPDATE proxmox_servers SET last_discovery_at = now(), last_error = $2 WHERE id = $1', [serverId, partly]);
     });
@@ -179,4 +247,4 @@ async function discover(serverId) {
 }
 
 async function test(server) { await pve(server, '/version'); return true; }
-module.exports = { discover, test };
+module.exports = { discover: require('./discoveryRunning').track('proxmox', discover), test };

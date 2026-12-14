@@ -90,3 +90,8 @@ ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS ips TEXT[] NOT NULL DEFAU
 -- The inventory record this server was registered from, remembered while the record is not a VMware host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
 -- detached (record_id empty) meanwhile, and switched on again when the record comes back.
 ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;
+
+-- Hardware model, vendor and uptime of each ESXi host, read with the capacity (shown on the Topology tab).
+ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS model VARCHAR(128);
+ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS vendor VARCHAR(128);
+ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS uptime_s BIGINT;

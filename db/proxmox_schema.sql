@@ -66,3 +66,21 @@ ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;
 ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS remote VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE proxmox_vms DROP CONSTRAINT IF EXISTS proxmox_vms_server_id_vmid_type_key;
 CREATE UNIQUE INDEX IF NOT EXISTS proxmox_vms_key ON proxmox_vms (server_id, remote, vmid, type);
+
+-- One row per Proxmox node (of a Datacenter Manager: per remote and node), read at discovery time for the Topology tab. A node without VMs appears here and nowhere else.
+-- CPU in cores (used = load * cores), memory in MB, storage per storage ({ id, shared, total, used } in bytes); remote is '' for a plain Proxmox VE server.
+CREATE TABLE IF NOT EXISTS proxmox_nodes (
+  server_id     INT NOT NULL REFERENCES proxmox_servers(id) ON DELETE CASCADE,
+  remote        VARCHAR(128) NOT NULL DEFAULT '',
+  node          VARCHAR(128) NOT NULL,
+  status        VARCHAR(32),
+  cpu_model     VARCHAR(255),
+  cpu_cores     NUMERIC(8,2),
+  cpu_used      NUMERIC(10,3),
+  mem_mb_total  BIGINT,
+  mem_mb_used   BIGINT,
+  storages      JSONB NOT NULL DEFAULT '[]',
+  uptime_s      BIGINT,
+  collected_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (server_id, remote, node)
+);

@@ -89,7 +89,9 @@ const numOrNull = (p) => { const n = p && parseInt(p.text, 10); return Number.is
 const POWER = { poweredOn: 'POWERED_ON', poweredOff: 'POWERED_OFF', suspended: 'SUSPENDED' };   // the same words the REST path stores
 
 const toNum = (p) => { const n = p && Number(p.text); return Number.isFinite(n) ? n : null; };
-const HOST_STAT_PATHS = ['summary.hardware.cpuMhz', 'summary.hardware.numCpuCores', 'summary.hardware.memorySize', 'summary.quickStats.overallCpuUsage', 'summary.quickStats.overallMemoryUsage', 'datastore', 'config.network.vnic'];
+const toStr = (p, max = 128) => { const t = p && p.text ? String(p.text).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : ''; return t || null; };
+const HOST_STAT_PATHS = ['summary.hardware.cpuMhz', 'summary.hardware.numCpuCores', 'summary.hardware.memorySize', 'summary.quickStats.overallCpuUsage', 'summary.quickStats.overallMemoryUsage', 'datastore', 'config.network.vnic',
+  'summary.hardware.model', 'summary.hardware.vendor', 'summary.quickStats.uptime'];
 
 /** The IPv4 addresses of a host's VMkernel network interfaces, vmk0 (normally the management interface) first: how a host is tied to its inventory record by IP. */
 function vnicIps(xml) {
@@ -98,7 +100,7 @@ function vnicIps(xml) {
   return [...new Set(nics.filter((n) => n.ip).sort((a, b) => a.dev.localeCompare(b.dev, 'en', { numeric: true })).map((n) => n.ip))];
 }
 
-/** Capacity and current usage per host: [{ moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores: [{ id, name, type, capacity, free }] }]. */
+/** Capacity and current usage per host: [{ moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores: [{ id, name, type, capacity, free }], ips, model, vendor, uptime_s }]. */
 async function collectHostStats(ctx) {
   const hosts = await retrieve(ctx, 'HostSystem', HOST_STAT_PATHS);
   const ds = await retrieve(ctx, 'Datastore', ['summary.name', 'summary.type', 'summary.capacity', 'summary.freeSpace']);
@@ -112,6 +114,8 @@ async function collectHostStats(ctx) {
       mem_mb_total: mem !== null ? Math.round(mem / 1048576) : null, mem_mb_used: toNum(p['summary.quickStats.overallMemoryUsage']),
       datastores: refs.map((r) => dsById.get(r)).filter((d) => d && d.capacity),
       ips: vnicIps(p['config.network.vnic'] && p['config.network.vnic'].xml),
+      model: toStr(p['summary.hardware.model']), vendor: toStr(p['summary.hardware.vendor']),   // "PowerEdge R430", "Dell Inc."
+      uptime_s: (() => { const u = toNum(p['summary.quickStats.uptime']); return u !== null && u >= 0 ? Math.round(u) : null; })(),   // seconds since the host booted
     };
   });
 }

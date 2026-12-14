@@ -84,7 +84,7 @@ async function ask(server, listVms) {
     if (server.id) await db.query('UPDATE hyperv_servers SET compat_mode = TRUE WHERE id = $1', [server.id]);   // the next runs skip the attempt that cannot work
   }
   if (r.kind !== 'present') throw new Error(explain(r, compat));
-  return { data: r.data, via: compat ? `${via.name}, compatibility mode` : via.name, compat };
+  return { data: r.data, via: compat ? `${via.name}, compatibility mode` : via.name, compat, port: via.winrm ? `WinRM ${via.winrm.port}` : `SSH ${PORTS.ssh}` };
 }
 
 // What the host reports is data from a machine we do not control (and from guests): every value is checked and cut to its column before it is stored.
@@ -92,6 +92,7 @@ const list = (x) => (Array.isArray(x) ? x : x === null || x === undefined ? [] :
 const int = (n) => { const x = Math.round(Number(n)); return Number.isFinite(x) && x >= 0 && x <= 2147483647 ? x : null; };
 const text = (s, max) => (s === null || s === undefined || s === '' ? null : String(s).replace(/[\u0000-\u001f]/g, ' ').slice(0, max));
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const within = (n, max) => { const x = Number(n); return n !== null && n !== undefined && n !== '' && Number.isFinite(x) && x >= 0 && x <= max ? x : null; };
 const MAC = /^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$/;
 
 async function discover(serverId) {
@@ -100,7 +101,7 @@ async function discover(serverId) {
     const server = rows[0];
     if (!server) throw new Error('Server not found');
     try {
-      const { data: doc, compat } = await ask(server, true);
+      const { data: doc, compat, port } = await ask(server, true);
       const host = text(doc.host, 255) || server.host;
       const vms = list(doc.vms).filter((v) => v && v.guid && v.name);
       await db.withTx(async (c) => {
@@ -122,7 +123,16 @@ async function discover(serverId) {
           await c.query('DELETE FROM hyperv_snapshots WHERE vm_id = $1', [r[0].id]);
           for (const s of snaps.slice(0, 200)) { const when = s.created ? new Date(s.created) : null; await c.query('INSERT INTO hyperv_snapshots (vm_id, name, created_at) VALUES ($1,$2,$3)', [r[0].id, text(s.name, 255), when && !Number.isNaN(when.getTime()) ? when : null]); }
         }
-        await c.query('UPDATE hyperv_servers SET last_discovery_at = now(), last_error = NULL WHERE id = $1', [serverId]);
+        const hw = doc.hw && typeof doc.hw === 'object' && !Array.isArray(doc.hw) ? doc.hw : null;   // the host's own details (older playbooks do not send them)
+        if (hw) {
+          await c.query(
+            `INSERT INTO hyperv_host_info (server_id, host_name, manufacturer, model, cpu_pct, mem_mb_total, mem_mb_used, disk_gb_total, disk_gb_used, uptime_s, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+             ON CONFLICT (server_id) DO UPDATE SET host_name = EXCLUDED.host_name, manufacturer = COALESCE(EXCLUDED.manufacturer, hyperv_host_info.manufacturer), model = COALESCE(EXCLUDED.model, hyperv_host_info.model),
+               cpu_pct = EXCLUDED.cpu_pct, mem_mb_total = EXCLUDED.mem_mb_total, mem_mb_used = EXCLUDED.mem_mb_used, disk_gb_total = EXCLUDED.disk_gb_total, disk_gb_used = EXCLUDED.disk_gb_used,
+               uptime_s = EXCLUDED.uptime_s, collected_at = now()`,
+            [serverId, host, text(hw.manufacturer, 128), text(hw.model, 128), within(hw.cpu_pct, 100), int(hw.mem_total_mb), int(hw.mem_used_mb), within(hw.disk_total_gb, 1e9), within(hw.disk_used_gb, 1e9), int(hw.uptime_s)]);
+        }
+        await c.query('UPDATE hyperv_servers SET last_discovery_at = now(), last_error = NULL, last_via = $2 WHERE id = $1', [serverId, text(port, 64)]);
       });
       try { await require('../controllers/macMappingController').fillVmIps('hyperv_vms', serverId); } catch (e) { console.error('[hyperv] MAC mapping fill failed:', e.message); }
       return { server: server.name, host, vms: vms.length, ...(compat ? { compat: true } : {}) };
@@ -134,4 +144,4 @@ async function discover(serverId) {
 }
 
 async function test(server) { const r = await once(`t${server.id}`, () => ask(server, false)); return { ok: true, via: r.via }; }
-module.exports = { discover, test, internals, PORTS };
+module.exports = { discover: require('./discoveryRunning').track('hyperv', discover), test, internals, PORTS };

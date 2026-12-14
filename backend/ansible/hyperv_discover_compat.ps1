@@ -10,6 +10,22 @@ try {
   $all = @(Get-VM)
   $out = [ordered]@{ host = $env:COMPUTERNAME; vms = @() }
   if ($ListVms -eq 1) {
+    # What the host says about itself (hardware model, uptime, CPU load, memory, local disks): best effort, a host that does not answer just has none.
+    try {
+      $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+      $os = Get-CimInstance -ClassName Win32_OperatingSystem
+      $load = @(Get-CimInstance -ClassName Win32_Processor | ForEach-Object { $_.LoadPercentage } | Where-Object { $_ -ne $null })
+      $ld = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3')
+      $dtot = ($ld | Measure-Object -Property Size -Sum).Sum
+      $dfree = ($ld | Measure-Object -Property FreeSpace -Sum).Sum
+      $out.hw = [ordered]@{
+        manufacturer = [string]$cs.Manufacturer; model = [string]$cs.Model
+        uptime_s = [int][math]::Max(0, ((Get-Date) - $os.LastBootUpTime).TotalSeconds)
+        cpu_pct = $(if ($load.Count) { [math]::Round(($load | Measure-Object -Average).Average, 1) } else { $null })
+        mem_total_mb = [int]($os.TotalVisibleMemorySize / 1024); mem_used_mb = [int](($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024)
+        disk_total_gb = $(if ($dtot) { [math]::Round($dtot / 1GB, 1) } else { $null }); disk_used_gb = $(if ($dtot) { [math]::Round(($dtot - $dfree) / 1GB, 1) } else { $null })
+      }
+    } catch { }
     # Guest OS name and host name, as the guest reports them through the Hyper-V integration services (best effort: a VM without them just has none).
     $kvp = @{}
     try {

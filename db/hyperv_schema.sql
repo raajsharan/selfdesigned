@@ -49,3 +49,21 @@ ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS compat_mode BOOLEAN NOT NULL
 -- The inventory record this server was registered from, remembered while the record is not a Hyper-V host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
 -- detached (record_id empty) meanwhile, and switched on again when the record comes back.
 ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;
+
+-- What the host reports about itself, read with the VMs (shown on the Topology tab): hardware model, uptime, CPU load, memory and local disks.
+CREATE TABLE IF NOT EXISTS hyperv_host_info (
+  server_id     INT PRIMARY KEY REFERENCES hyperv_servers(id) ON DELETE CASCADE,
+  host_name     VARCHAR(255),
+  manufacturer  VARCHAR(128),
+  model         VARCHAR(128),
+  cpu_pct       NUMERIC(5,1),
+  mem_mb_total  BIGINT,
+  mem_mb_used   BIGINT,
+  disk_gb_total NUMERIC(12,1),
+  disk_gb_used  NUMERIC(12,1),
+  uptime_s      BIGINT,
+  collected_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- How the host was reached at the last discovery ("SSH", "WinRM (HTTPS 5986)" ...), shown as the port on the Topology tab.
+ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS last_via VARCHAR(64);

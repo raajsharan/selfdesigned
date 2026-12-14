@@ -139,11 +139,12 @@ async function discoverOnce(serverId) {
       }
       for (const s of hostStats) {
         await c.query(
-          `INSERT INTO vmware_host_stats (server_id, moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores, ips, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
+          `INSERT INTO vmware_host_stats (server_id, moid, cpu_mhz_total, cpu_mhz_used, mem_mb_total, mem_mb_used, datastores, ips, model, vendor, uptime_s, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
            ON CONFLICT (server_id, moid) DO UPDATE SET cpu_mhz_total = EXCLUDED.cpu_mhz_total, cpu_mhz_used = EXCLUDED.cpu_mhz_used, mem_mb_total = EXCLUDED.mem_mb_total,
-             mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now(),
-             ips = CASE WHEN cardinality(EXCLUDED.ips) > 0 THEN EXCLUDED.ips ELSE vmware_host_stats.ips END`,   // a host that did not report its interfaces keeps the addresses it had
-          [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || []), s.ips || []]);
+             mem_mb_used = EXCLUDED.mem_mb_used, datastores = EXCLUDED.datastores, collected_at = now(), uptime_s = EXCLUDED.uptime_s,
+             model = COALESCE(EXCLUDED.model, vmware_host_stats.model), vendor = COALESCE(EXCLUDED.vendor, vmware_host_stats.vendor),
+             ips = CASE WHEN cardinality(EXCLUDED.ips) > 0 THEN EXCLUDED.ips ELSE vmware_host_stats.ips END`,   // a host that did not report its interfaces (or its model) keeps what it had
+          [serverId, s.moid, s.cpu_mhz_total, s.cpu_mhz_used, s.mem_mb_total, s.mem_mb_used, JSON.stringify(s.datastores || []), s.ips || [], s.model || null, s.vendor || null, s.uptime_s ?? null]);
       }
       await c.query('UPDATE vmware_servers SET last_discovery_at = now(), last_error = NULL, stats_error = $2 WHERE id = $1', [serverId, readNote]);
     });
@@ -164,4 +165,4 @@ async function test(server) {
   await soap.test(server, decrypt(server.password_encrypted)); return true;
 }
 
-module.exports = { discover, test };
+module.exports = { discover: require('./discoveryRunning').track('vmware', discover), test };

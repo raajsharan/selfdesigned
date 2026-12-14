@@ -343,3 +343,30 @@ body { -webkit-font-smoothing: antialiased; }
 .dx-bv small { font-weight: 400; color: var(--muted); margin-left: 6px; }
 .dx-key { margin-top: 12px; } .dx-dot.sq { border-radius: 3px; }
 .dx-tablebox { margin-top: 10px; }
+
+/* ---- Discovery Topology: servers that open into their hosts ---- */
+.chip.orange { background: rgba(250, 140, 22, .16); color: #d46b08; }
+:root[data-theme='dark'] .chip.orange { color: #ffa940; }
+.topo-server { display: inline-flex; align-items: center; gap: 10px; }
+.topo-host { font-weight: 600; font-variant-numeric: tabular-nums; }
+.topo-name { display: block; font-size: 11px; color: var(--muted); line-height: 1.25; }
+.topo-dash { color: var(--muted); }
+.topo-zero { color: var(--muted); font-variant-numeric: tabular-nums; padding: 0 10px; }
+.topo-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.topo-model { white-space: nowrap; }
+.topo-status { display: inline-flex; align-items: center; gap: 6px; }
+.topo-warn { color: #fa8c16; cursor: help; }
+.topo-usage { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.topo-ico { font-size: 14px; display: inline-flex; }
+.topo-usage-l { color: var(--muted); }
+.topo-bar { display: inline-block; position: relative; width: 44px; height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.topo-bar > span { position: absolute; left: 0; top: 0; bottom: 0; }
+.topo-usage b { font-weight: 600; min-width: 38px; text-align: right; }
+.topo-pill { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border-radius: 999px; font-size: 12px; line-height: 22px; white-space: nowrap; }
+.topo-pill.green { background: rgba(82, 196, 26, .14); color: #3fa516; }
+.topo-pill.blue { background: rgba(22, 119, 255, .14); color: #3c89ff; }
+.topo-pill.red { background: rgba(207, 19, 34, .14); color: #e5484d; }
+.topo-pill.grey { background: rgba(140, 140, 140, .18); color: var(--muted); }
+:root[data-theme='dark'] .topo-pill.green { color: #6ccf3e; }
+.topo-inner { margin: 2px 0 2px 36px; }
+.topo-inner .ant-table { background: transparent; }
