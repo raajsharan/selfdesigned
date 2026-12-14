@@ -57,3 +57,7 @@ ALTER TABLE proxmox_servers ALTER COLUMN token_secret_encrypted DROP NOT NULL;
 
 -- Host name of the guest (LXC config / QEMU guest agent), shown on the MAC lookup tab.
 ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);
+
+-- The inventory record this server was registered from, remembered while the record is not a Proxmox host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
+-- detached (record_id empty) meanwhile, and switched on again when the record comes back.
+ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;

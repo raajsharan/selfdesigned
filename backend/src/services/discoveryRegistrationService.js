@@ -1,9 +1,10 @@
 // Registers a hypervisor for discovery when an inventory record says it is one: OS Type "VMware ESXi" / "VMware vCenter" goes to
 // Migration & Discovery > VMware Discovery, "Proxmox" to Proxmox Discovery, and OS Type "Hyper-V" (or Windows with OS Version Hyper-V) to Windows Hypervisor,
-// each with the username and password saved on the record. Runs after the record is saved; it never fails the save.
+// each with the username and password saved on the record. Runs after the record is saved; it never fails the save. A later change follows the OS Type: a record that stops being
+// that kind (or is deleted / decommissioned) has its server switched off, and switched on again when it comes back.
 const db = require('../config/db');
 const { encrypt, decrypt } = require('../utils/crypto');
-const { getSetting } = require('./settingsService');
+const { getSetting, setSetting } = require('./settingsService');
 const { loginFields } = require('./hostnameRenameService');
 const { audit } = require('./auditService');
 const { validHost } = require('../utils/hostName');
@@ -61,10 +62,41 @@ async function freeName(table, base) {
   return name;
 }
 
+const NOUN = { vmware: 'VMware ESXi / vCenter host', proxmox: 'Proxmox host', hyperv: 'Windows Hyper-V host' };
+const same = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b);
+
+/** Why a server is switched off, worded for the "Last error" column of its Servers tab. `state` = 'deleted' | 'decommissioned'; otherwise the record is alive and its OS Type decides. */
+const reasonFor = (state, os = '', now = null) => (kind) => {
+  if (state === 'deleted') return 'The inventory record was deleted (it is in the Recycle Bin), so discovery was switched off. Restoring the record switches it on again.';
+  if (state === 'decommissioned') return 'The inventory record was decommissioned, so discovery was switched off. Reactivating the record switches it on again.';
+  const shown = String(os || '').slice(0, 60);
+  return now ? `The record's OS Type is now "${shown}", so this host belongs to ${LABEL[now]} and discovery here was switched off. Setting the OS Type back switches it on again.`
+    : `The record is no longer a ${NOUN[kind]} (${shown ? `its OS Type is now "${shown}"` : 'its OS Type or OS Version changed'}), so discovery was switched off. Setting it back switches it on again.`;
+};
+
+/**
+ * Switches off every discovery server that was registered from these inventory records, except the one of `keep` (the kind a record still is), and detaches it: record_id is emptied,
+ * so a later save never takes it for the record's own, and detached_record_id remembers the record, so that the record coming back (OS Type set back, restored from the Recycle Bin,
+ * reactivated) switches the same entry on again instead of adding a second one. Resolves to the lines saying what was switched off. A server nobody registered from a record is never touched.
+ */
+async function detach(req, ids, keep, reason) {
+  const out = [];
+  for (const kind of Object.keys(TABLE)) {
+    if (kind === keep) continue;
+    const { rows } = await db.query(`UPDATE ${TABLE[kind]} SET enabled = FALSE, detached_record_id = record_id, record_id = NULL, last_error = $2 WHERE record_id = ANY($1::bigint[]) RETURNING id, name`,
+      [ids, `${reason(kind)} Enable it here to keep this server as it is.`]);
+    for (const s of rows) { audit(req, 'update', `${kind}_server`, s.id, { name: s.name, source: 'inventory record', switched_off: true }); out.push(`"${s.name}" in ${LABEL[kind]}`); }
+  }
+  return out;
+}
+const switchedOff = (off) => (off.length ? { kind: null, action: 'detached', off: off.length, message: `Discovery was switched off for ${off.join(', ')}: the record is no longer a hypervisor host.` } : null);
+
 /**
  * `rec` = the saved inventory_records row; `typed` = the password values sent in this very save ({ fieldKey: text });
- * `before` = the record as it was before this save (an update), so a change of address made by THIS save can be told from an old one.
+ * `before` = the record as it was before this save (an update), so a change made by THIS save (the address, the name, ESXi <-> vCenter) can be told from an old one.
  * Resolves to null (nothing to do) or { kind, action, id, message }.
+ * The OS Type decides where a record lives: it is registered in the discovery page of its kind, and a server that was registered from it for another kind (or for none,
+ * or while the record is deleted / decommissioned) is switched off and detached, then switched on again when the record is that kind again.
  * Who may register: a user with write access to that discovery page (the same people who can add a server there). The record's login is copied for a
  * user who may view passwords (as for renaming a host), or when the password was typed in this same save: the user knows it, so using it tells them
  * nothing. A stored login is never sent to a new address unless this very save brought either the password or the address change.
@@ -72,14 +104,18 @@ async function freeName(table, base) {
 async function sync(req, page, rec, typed = {}, before = null) {
   const os = osTypeOf(page, rec);
   const kind = kindOf(os, osVersionOf(page, rec));
-  const gone = !kind || rec.is_decommissioned || rec.is_deleted;
-  if (gone || (kind === 'hyperv' && !isVenvPage(page))) {
-    // A record that was registered as a Hyper-V host and no longer is one: its server stops being discovered and is detached from the record (enable it again to keep it as a manual server).
-    if (gone && rec.id) await db.query('UPDATE hyperv_servers SET enabled = FALSE, record_id = NULL, last_error = $2 WHERE record_id = $1', [rec.id, 'The record on Virtual Env. Records is no longer a Windows Hyper-V host (OS Type or OS Version changed), so discovery was switched off. Enable it here to keep this server.']);
-    return null;
-  }
+  const state = rec.is_deleted ? 'deleted' : rec.is_decommissioned ? 'decommissioned' : null;
+  // No longer a hypervisor (or gone): every server registered from this record stops being discovered. (Detaching never needs the discovery page's write access: it only switches off.)
+  if (!kind || state) return switchedOff(rec.id ? await detach(req, [rec.id], null, reasonFor(state, os)) : []);
+  if (kind === 'hyperv' && !isVenvPage(page)) return null;
+  const off = rec.id ? await detach(req, [rec.id], kind, reasonFor(null, os, kind)) : [];   // registered for another kind before: that one is off now
+  const x = await register(req, page, rec, typed, before, os, kind);
+  return off.length ? { ...(x || { kind, action: 'detached' }), off: off.length, message: [x && x.message, `Switched off: ${off.join(', ')}.`].filter(Boolean).join(' ') } : x;
+}
+
+async function register(req, page, rec, typed, before, os, kind) {
   const table = TABLE[kind]; const host = ipOf(page, rec);
-  if (!(req.user.canWrite && req.user.pages && req.user.pages.has(kind))) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: your role has no write access to that page. Someone who has can use "Add servers from existing records" there.` };
+  if (!(req.user.canWrite && req.user.pages && req.user.pages.has(kind))) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]} yet: your role has no write access to that page. ${AUTO_MINUTES() ? 'It is added automatically within a few minutes (disabled, with no login, unless you may view passwords); or someone' : 'Someone'} who has can use "Add servers from existing records" there.` };
   if (!host) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: the record has no IP address.` };
   if (!validHost(host)) return { kind, action: 'skipped', message: `Not added to ${LABEL[kind]}: "${host.slice(0, 60)}" is not a usable host name or IP address (no loopback or link-local addresses).` };
 
@@ -91,8 +127,11 @@ async function sync(req, page, rec, typed = {}, before = null) {
   const typedPw = pf && enc && typeof typed[pf.key] === 'string' ? typed[pf.key] : '';   // only when the password really was kept on the record (a "show if" rule can drop it)
   const password = typedPw || (enc && mayUse ? secretText(enc) : '');
 
-  const found = (await db.query(`SELECT * FROM ${table} WHERE record_id = $1 OR lower(host) = lower($2) ORDER BY (record_id = $1) DESC NULLS LAST LIMIT 1`, [rec.id, host])).rows[0];
-  if (found && found.record_id !== rec.id) return { kind, action: 'exists', id: found.id, message: `Already in ${LABEL[kind]} as "${found.name}".` };
+  const found = (await db.query(`SELECT * FROM ${table} WHERE record_id = $1 OR detached_record_id = $1 OR lower(host) = lower($2) ORDER BY (record_id = $1) DESC NULLS LAST, (detached_record_id = $1) DESC NULLS LAST LIMIT 1`, [rec.id, host])).rows[0];
+  // Switched off earlier because the record stopped being this kind (or was deleted / decommissioned) and now is one again: it is the record's entry once more.
+  const revived = !!found && !same(found.record_id, rec.id) && same(found.detached_record_id, rec.id);
+  if (revived) { await db.query(`UPDATE ${table} SET record_id = $2, detached_record_id = NULL WHERE id = $1`, [found.id, rec.id]); found.record_id = rec.id; found.detached_record_id = null; }
+  if (found && !same(found.record_id, rec.id)) return { kind, action: 'exists', id: found.id, message: `Already in ${LABEL[kind]} as "${found.name}".` };
 
   const complete = !!(username && password);
   const why = complete ? null : !username ? `No username was found on the record (${uf ? `field "${uf.label || uf.key}" is empty` : 'the page has no username field'})`
@@ -119,7 +158,7 @@ async function sync(req, page, rec, typed = {}, before = null) {
     return { kind, action: 'created', id: rows[0].id, message: complete ? `Added to ${LABEL[kind]} as "${name}" with the login from the record; the first discovery is running.` : `Added to ${LABEL[kind]} as "${name}" but disabled: ${why}.` };
   }
 
-  // Registered earlier from this record: follow its IP address, and finish a login that was missing.
+  // Registered earlier from this record: follow its IP address, its name and ESXi <-> vCenter, and finish a login that was missing.
   // The saved login only ever goes to the address it was saved with. A server whose login works is moved to the record's new address only
   // together with the login from the record, and only when THIS save brought it: the password was typed in it, or the address was changed in it by
   // a user who may view passwords. An address that was changed earlier (by anyone) and a later save by someone else never move it. A Proxmox API token is never moved.
@@ -134,16 +173,38 @@ async function sync(req, page, rec, typed = {}, before = null) {
   else if (moved && password && !tokenLocked && (typedPw || addressChangedNow)) { setHost(); setLogin(); }
   else if (moved && incomplete) setHost();   // nothing secret to protect yet
   else if (typedPw && complete && !moved && !tokenLocked && !incomplete && (secretText(found.password_encrypted) !== typedPw || found.username !== username)) { setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }   // the password was typed again: the server follows it
+  // The entry that was switched off with the record comes on again with the login it had, when that still is a usable one.
+  if (revived && !found.enabled && !sets.includes('enabled = TRUE') && !loginMissing(found)) sets.push('enabled = TRUE', 'last_error = NULL');
+  // The name the record gave the server follows the record's name; a server somebody renamed by hand keeps its name.
+  const wasName = before ? nameOf(page, before) : ''; const isName = nameOf(page, rec);
+  if (wasName && isName && wasName.toLowerCase() !== isName.toLowerCase() && String(found.name).toLowerCase() === wasName.toLowerCase()) { v.push(await freeName(table, isName)); sets.push(`name = $${v.length}`); }
+  // ESXi <-> vCenter: the OS Type of this very save says whether the server is a standalone host.
+  if (kind === 'vmware' && before && /esxi/i.test(osTypeOf(page, before)) !== /esxi/i.test(os) && found.is_standalone_esxi !== /esxi/i.test(os)) { v.push(/esxi/i.test(os)); sets.push(`is_standalone_esxi = $${v.length}`); }
   if (!sets.length) {
     if (moved) message = tokenLocked ? `The record's IP address changed, but "${found.name}" signs in with an API token, which is never sent to a new address on its own. Change its address in ${LABEL[kind]} > Servers and enter the token secret again.`
       : `The record's IP address changed, but "${found.name}" keeps its old address: its saved login is only sent to a new address when the password is typed in the same save (or the address is changed by a user who may view passwords). Save the record again with the password typed in, or change the server's address in ${LABEL[kind]} > Servers.`;
     else if (incomplete && !complete) message = `"${found.name}" is still disabled: ${why}.`;
-    return { kind, action: 'unchanged', id: found.id, ...(message ? { message } : {}) };
+    return { kind, action: revived ? 'updated' : 'unchanged', id: found.id, ...(revived && !message ? { message: `${LABEL[kind]} entry "${found.name}" is the record's again, but it stays disabled: it has no usable login.` } : message ? { message } : {}) };
   }
   v.push(found.id); await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${v.length}`, v);
   audit(req, 'update', `${kind}_server`, found.id, { name: found.name, source: 'inventory record' });
-  if (sets.includes('enabled = TRUE')) discover(found.id, found.name);
-  return { kind, action: 'updated', id: found.id, message: `${LABEL[kind]} entry "${found.name}" updated from the record.` };
+  // The page shows what the host says now: a new address, login or kind of host (or a server that was switched on) is read again at once, not at the next scheduled run.
+  if (sets.some((s) => /^(host|username|password_encrypted|is_standalone_esxi|enabled) =/.test(s)) && (found.enabled || sets.includes('enabled = TRUE'))) discover(found.id, found.name);
+  return { kind, action: 'updated', id: found.id, message: `${LABEL[kind]} entry "${found.name}" ${revived && sets.includes('enabled = TRUE') ? 'switched on again' : 'updated from the record'}.` };
+}
+
+/** After a delete or a decommission: the servers registered from these records are switched off. Never fails the caller. */
+async function release(req, ids, state) {
+  try { return ids.length ? switchedOff(await detach(req, ids, null, reasonFor(state))) : null; } catch (e) { console.warn(`[discovery] could not switch off the servers of ${ids.join(',')}: ${e.message}`); return null; }
+}
+
+/** After a restore or a reactivation: the record is looked up again (it was not edited, so there is no form to take it from) and registers like any saved record. Never fails the caller. */
+async function syncById(req, id) {
+  try {
+    const rec = (await db.query('SELECT * FROM inventory_records WHERE id = $1', [id])).rows[0];
+    const page = rec && (await db.query('SELECT id, slug, title, config FROM inventory_pages WHERE id = $1', [rec.page_id])).rows[0];
+    return page ? await sync(req, page, rec) : null;
+  } catch (e) { console.warn(`[discovery] could not register ${id}: ${e.message}`); return null; }
 }
 
 /** Never lets a problem here fail or slow the save: the record is already stored. */
@@ -174,4 +235,82 @@ async function syncExisting(req, only) {
   return out;
 }
 
-module.exports = { sync: safeSync, kindOf, syncExisting, osTypeOf, osVersionOf, nameOf, ipOf, isVenvPage };
+// ---------------------------------------------------------------------------------------- the automatic catch-up
+// A save registers its record through that one request, with that user's rights, and never again. The catch-up goes over the records by itself (at start-up and every few
+// minutes), so a host that was skipped (the editor had no write access to the discovery page), saved before this existed, or changed by an import / another tool is added to
+// Migration & Discovery without anyone pressing anything. It has no rights of its own to lend: a stored password is copied only when the record's LAST EDITOR may view
+// passwords (what that editor's own save would have done); for any other record the server is added disabled and says why, and an administrator completes it with
+// "Add servers from existing records". An address is never moved by it (that needs the save that changed it).
+// The first pass looks at every hypervisor record; later ones only at the records edited since the previous pass, so a server somebody removed on purpose stays removed
+// until its record is edited again (exactly as with a save). Servers whose record was deleted / decommissioned / is no longer a hypervisor are switched off on every pass.
+const AUTO_KEY = 'discovery_autosync';
+const AUTO_MINUTES = () => { const n = parseInt(process.env.DISCOVERY_AUTOSYNC_MINUTES, 10); return Number.isFinite(n) ? Math.max(0, Math.min(1440, n)) : 10; };   // 0 = off
+const SYSTEM = { id: null, email: 'system (automatic sync)', isSuper: false, canWrite: true, can_view_passwords: false, pages: new Set(Object.keys(TABLE)) };
+let sweeping = false; let autoTimer = null;
+
+/** May this user's saves bring a stored password to a discovery server? (superadmin, or the "view passwords" permission) */
+async function mayViewPasswords(userId) {
+  if (!userId) return false;
+  const { rows } = await db.query('SELECT can_view_passwords, role FROM users WHERE id = $1 AND is_active', [userId]);
+  return !!rows[0] && !!(rows[0].can_view_passwords || rows[0].role === 'superadmin');
+}
+
+/**
+ * One pass. `full` looks at every hypervisor record (default: the first pass ever, then only the records edited since the previous one).
+ * Resolves to the counts, or null when a pass is already running.
+ */
+async function autoRegister(opts = {}) {
+  if (sweeping) return null;
+  sweeping = true;
+  try {
+    const began = (await db.query('SELECT now() AS t')).rows[0].t;
+    const state = await getSetting(AUTO_KEY, {});
+    const since = !opts.full && state.at ? new Date(new Date(state.at).getTime() - (Number.isFinite(opts.marginMs) ? opts.marginMs : 5000)) : null;   // a few seconds of margin for a save that was still in flight
+    const pages = (await db.query("SELECT id, slug, title, config FROM inventory_pages WHERE kind = 'records' ORDER BY id")).rows;
+    const byId = new Map(pages.map((p) => [String(p.id), p]));
+    const editors = new Map();
+    const actor = async (rec) => {
+      const id = rec.updated_by || null;
+      if (!editors.has(id)) editors.set(id, await mayViewPasswords(id));
+      return { user: { ...SYSTEM, can_view_passwords: editors.get(id) } };
+    };
+    const out = { checked: 0, created: 0, updated: 0, detached: 0, full: !since };
+    const count = (x) => { if (!x) return; if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; out.detached += x.off || 0; };
+    const seen = new Set();
+    for (const page of pages) {
+      // Records that mention a hypervisor anywhere are looked at; the exact test is kindOf.
+      const { rows } = await db.query(`SELECT * FROM inventory_records WHERE page_id = $1 AND is_deleted = FALSE AND is_decommissioned = FALSE AND data::text ~* 'esx|vmware|vcenter|vsphere|proxmox|pve|hyper' ORDER BY id`, [page.id]);
+      for (const r of rows) {
+        const kind = kindOf(osTypeOf(page, r), osVersionOf(page, r));
+        if (!kind || (kind === 'hyperv' && !isVenvPage(page))) continue;
+        seen.add(String(r.id));
+        if (since && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
+        out.checked++;
+        count(await safeSync(await actor(r), page, r));
+      }
+    }
+    // Servers whose record was deleted for good, decommissioned, or is no longer a hypervisor of their kind.
+    const linked = new Set();
+    for (const t of Object.values(TABLE)) for (const s of (await db.query(`SELECT DISTINCT record_id FROM ${t} WHERE record_id IS NOT NULL`)).rows) linked.add(String(s.record_id));
+    for (const id of linked) {
+      if (seen.has(id)) continue;
+      const rec = (await db.query('SELECT * FROM inventory_records WHERE id = $1', [id])).rows[0];
+      const page = rec && byId.get(String(rec.page_id));
+      count(rec && page ? await safeSync(await actor(rec), page, rec) : await release({ user: SYSTEM }, [id], 'deleted'));
+    }
+    await setSetting(AUTO_KEY, { at: new Date(began).toISOString() });
+    if (out.created || out.updated || out.detached) console.log(`[discovery] automatic sync: ${out.created} added, ${out.updated} updated, ${out.detached} switched off (${out.checked} records looked at)`);
+    return out;
+  } finally { sweeping = false; }
+}
+
+/** Starts the catch-up: shortly after start-up, then every DISCOVERY_AUTOSYNC_MINUTES (default 10; 0 turns it off). */
+function startAutoRegister() {
+  const minutes = AUTO_MINUTES();
+  if (!minutes || autoTimer) return;
+  const run = () => autoRegister().catch((e) => console.error('[discovery] automatic sync failed:', e.message));
+  setTimeout(run, 30000).unref();
+  autoTimer = setInterval(run, minutes * 60000); autoTimer.unref();
+}
+
+module.exports = { autoRegister, startAutoRegister, sync: safeSync, release, syncById, kindOf, syncExisting, osTypeOf, osVersionOf, nameOf, ipOf, isVenvPage };

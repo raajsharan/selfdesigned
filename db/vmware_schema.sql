@@ -86,3 +86,7 @@ ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS stats_error TEXT;
 
 -- The host's own IPv4 addresses (VMkernel interfaces, management first): vCenter may list a host by its FQDN while the inventory record has only its IP.
 ALTER TABLE vmware_host_stats ADD COLUMN IF NOT EXISTS ips TEXT[] NOT NULL DEFAULT '{}';
+
+-- The inventory record this server was registered from, remembered while the record is not a VMware host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
+-- detached (record_id empty) meanwhile, and switched on again when the record comes back.
+ALTER TABLE vmware_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;

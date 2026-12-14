@@ -18,7 +18,8 @@ exports.reactivate = async (req, res) => {
   if (rows[0] && rows[0].page_exists && !req.user.pages.has(pageKey(rows[0].source))) throw forbidden('You do not have access to that page');
   const log = await decommissionSvc.reactivate(req.params.id, req.user);
   audit(req, 'reactivate', `page:${log.source}`, log.asset_id, { name: log.asset_name });
-  res.json({ ok: true });
+  const discovery = await require('../services/discoveryRegistrationService').syncById(req, log.asset_id);
+  res.json({ ok: true, ...(discovery ? { discovery } : {}) });
 };
 
 exports.recycleList = async (req, res) => {
@@ -45,7 +46,8 @@ exports.recycleRestore = async (req, res) => {
   }
   await db.query('UPDATE inventory_records SET is_deleted = FALSE, deleted_at = NULL, deleted_by = NULL, updated_by = $2, updated_at = now() WHERE id = $1', [r.id, req.user.id]);
   audit(req, 'restore', `page:${r.slug}`, r.id);
-  res.json({ ok: true });
+  const discovery = await require('../services/discoveryRegistrationService').syncById(req, r.id);   // a hypervisor host switches back on in Migration & Discovery
+  res.json({ ok: true, ...(discovery ? { discovery } : {}) });
 };
 
 /** Delete records of the recycle bin for good, with the agent-status rows kept for them. Resolves to the { id, slug } that were really deleted. */

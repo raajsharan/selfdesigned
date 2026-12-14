@@ -45,3 +45,7 @@ CREATE TABLE IF NOT EXISTS hyperv_snapshots (
 
 -- Hosts whose PowerShell is older than 5.1 are read by a playbook that does not use the Ansible Windows modules (set by hand, or by the first run that needed it).
 ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS compat_mode BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- The inventory record this server was registered from, remembered while the record is not a Hyper-V host (its OS Type changed, it was deleted or decommissioned): the server is switched off and
+-- detached (record_id empty) meanwhile, and switched on again when the record comes back.
+ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;

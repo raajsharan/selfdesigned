@@ -230,13 +230,15 @@ exports.remove = async (req, res) => {
   const { rowCount } = await db.query('UPDATE inventory_records SET is_deleted = TRUE, deleted_at = now(), deleted_by = $3 WHERE id = $1 AND page_id = $2 AND is_deleted = FALSE', [req.params.id, req.page.id, req.user.id]);
   if (!rowCount) throw notFound('Record not found');
   audit(req, 'delete', `page:${req.page.slug}`, req.params.id);
-  res.json({ ok: true });
+  const discovery = await registerDiscovery.release(req, [req.params.id], 'deleted');   // a hypervisor host that was registered for discovery from this record stops being discovered
+  res.json({ ok: true, ...(discovery ? { discovery } : {}) });
 };
 
 exports.decommission = async (req, res) => {
   const r = await decommissionSvc.decommission(req.page, req.params.id, req.body.reason, req.user);
   audit(req, 'decommission', `page:${req.page.slug}`, r.id, { name: display(r), reason: req.body.reason });
-  res.json({ ok: true });
+  const discovery = await registerDiscovery.release(req, [r.id], 'decommissioned');
+  res.json({ ok: true, ...(discovery ? { discovery } : {}) });
 };
 
 /** The tag range of a department and its next free tag, for the form's "Use next free tag" helper. */
@@ -300,7 +302,10 @@ exports.bulk = async (req, res) => {
       }
     });
   } else if (action === 'delete') {
-    affected = (await db.query('UPDATE inventory_records SET is_deleted = TRUE, deleted_at = now(), deleted_by = $1 WHERE id = ANY($2::bigint[]) AND page_id = $3 AND is_deleted = FALSE', [req.user.id, ids, page.id])).rowCount;
+    const gone = await db.query('UPDATE inventory_records SET is_deleted = TRUE, deleted_at = now(), deleted_by = $1 WHERE id = ANY($2::bigint[]) AND page_id = $3 AND is_deleted = FALSE RETURNING id', [req.user.id, ids, page.id]);
+    affected = gone.rowCount;
+    const off = await registerDiscovery.release(req, gone.rows.map((r) => r.id), 'deleted');
+    if (off) detail = { discovery: off };
   } else if (action === 'assign_tags') {
     if (!rk.asset_tag || !rk.department) throw bad('Assigning tags needs fields with the Asset tag and Department roles on this page');
     const assigned = [];
