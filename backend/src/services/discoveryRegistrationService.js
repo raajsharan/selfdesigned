@@ -160,18 +160,24 @@ async function register(req, page, rec, typed, before, os, kind) {
 
   // Registered earlier from this record: follow its IP address, its name and ESXi <-> vCenter, and finish a login that was missing.
   // The saved login only ever goes to the address it was saved with. A server whose login works is moved to the record's new address only
-  // together with the login from the record, and only when THIS save brought it: the password was typed in it, or the address was changed in it by
-  // a user who may view passwords. An address that was changed earlier (by anyone) and a later save by someone else never move it. A Proxmox API token is never moved.
+  // together with the login from the record, and only when somebody who may be trusted with it brought the change: the password was typed in this save, or the address was
+  // changed in this save by a user who may view passwords, or (when it was changed earlier) the audit trail says a user who may view passwords changed it and the catch-up / the
+  // button "Add servers from existing records" applies it (req.addressAuthority). A superadmin, who may read every login anyway, also moves a server that keeps its own login
+  // (the record has none, or the server signs in with an API token). An address changed by anyone else never moves it.
   const sets = []; const v = [];
   const moved = found.host !== host; const incomplete = !found.enabled && loginMissing(found);
   const tokenLocked = !!(found.token_id && hasSecret(found.token_secret_encrypted));
   const addressChangedNow = !!before && ipOf(page, before) !== host;
+  const vouch = req.addressAuthority || {};
+  const trusted = (addressChangedNow && mayUse) || !!vouch.priv;                       // may the record's own login go to the new address?
+  const trustedSuper = (addressChangedNow && !!req.user.isSuper) || !!vouch.sup;       // may the server's own login go there?
   const setHost = () => { v.push(host); sets.push(`host = $${v.length}`); };
   const setLogin = () => { v.push(username || found.username); sets.push(`username = $${v.length}`); v.push(encrypt(password)); sets.push(`password_encrypted = $${v.length}`); };
   let message;
   if (incomplete && complete) { if (moved) setHost(); setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }
-  else if (moved && password && !tokenLocked && (typedPw || addressChangedNow)) { setHost(); setLogin(); }
+  else if (moved && password && !tokenLocked && (typedPw || addressChangedNow || trusted)) { setHost(); setLogin(); }
   else if (moved && incomplete) setHost();   // nothing secret to protect yet
+  else if (moved && trustedSuper) setHost();   // the server keeps the login it has
   else if (typedPw && complete && !moved && !tokenLocked && !incomplete && (secretText(found.password_encrypted) !== typedPw || found.username !== username)) { setLogin(); sets.push('enabled = TRUE', 'last_error = NULL'); }   // the password was typed again: the server follows it
   // The entry that was switched off with the record comes on again with the login it had, when that still is a usable one.
   if (revived && !found.enabled && !sets.includes('enabled = TRUE') && !loginMissing(found)) sets.push('enabled = TRUE', 'last_error = NULL');
@@ -181,8 +187,8 @@ async function register(req, page, rec, typed, before, os, kind) {
   // ESXi <-> vCenter: the OS Type of this very save says whether the server is a standalone host.
   if (kind === 'vmware' && before && /esxi/i.test(osTypeOf(page, before)) !== /esxi/i.test(os) && found.is_standalone_esxi !== /esxi/i.test(os)) { v.push(/esxi/i.test(os)); sets.push(`is_standalone_esxi = $${v.length}`); }
   if (!sets.length) {
-    if (moved) message = tokenLocked ? `The record's IP address changed, but "${found.name}" signs in with an API token, which is never sent to a new address on its own. Change its address in ${LABEL[kind]} > Servers and enter the token secret again.`
-      : `The record's IP address changed, but "${found.name}" keeps its old address: its saved login is only sent to a new address when the password is typed in the same save (or the address is changed by a user who may view passwords). Save the record again with the password typed in, or change the server's address in ${LABEL[kind]} > Servers.`;
+    if (moved) message = tokenLocked ? `The record's IP address changed, but "${found.name}" signs in with an API token, which is never sent to a new address on its own. Change its address in ${LABEL[kind]} > Servers and enter the token secret again, or let a superadmin save the record's address.`
+      : `The record's IP address changed, but "${found.name}" keeps its old address: its saved login is only sent to a new address when the password is typed in the same save (or the address is changed by a user who may view passwords). Save the record again with the password typed in, or have someone who may view passwords press "Add servers from existing records" here, or change the server's address in ${LABEL[kind]} > Servers.`;
     else if (incomplete && !complete) message = `"${found.name}" is still disabled: ${why}.`;
     return { kind, action: revived ? 'updated' : 'unchanged', id: found.id, ...(revived && !message ? { message: `${LABEL[kind]} entry "${found.name}" is the record's again, but it stays disabled: it has no usable login.` } : message ? { message } : {}) };
   }
@@ -190,7 +196,7 @@ async function register(req, page, rec, typed, before, os, kind) {
   audit(req, 'update', `${kind}_server`, found.id, { name: found.name, source: 'inventory record' });
   // The page shows what the host says now: a new address, login or kind of host (or a server that was switched on) is read again at once, not at the next scheduled run.
   if (sets.some((s) => /^(host|username|password_encrypted|is_standalone_esxi|enabled) =/.test(s)) && (found.enabled || sets.includes('enabled = TRUE'))) discover(found.id, found.name);
-  return { kind, action: 'updated', id: found.id, message: `${LABEL[kind]} entry "${found.name}" ${revived && sets.includes('enabled = TRUE') ? 'switched on again' : 'updated from the record'}.` };
+  return { kind, action: 'updated', id: found.id, ...(moved && sets.some((s) => /^host =/.test(s)) ? { moved: true } : {}), message: `${LABEL[kind]} entry "${found.name}" ${revived && sets.includes('enabled = TRUE') ? 'switched on again' : moved && sets.some((s) => /^host =/.test(s)) ? `moved to ${host}, the record's address` : 'updated from the record'}.` };
 }
 
 /** After a delete or a decommission: the servers registered from these records are switched off. Never fails the caller. */
@@ -216,7 +222,9 @@ async function safeSync(req, page, rec, typed, before) {
  * Registers the hypervisors that already are in the inventory (saved before, or on a page whose fields had no roles). `only` = 'vmware' | 'proxmox' | 'hyperv'
  * limits it to one discovery page. The same rules as a save apply: the login is copied only when the caller may view passwords.
  */
-async function syncExisting(req, only) {
+async function syncExisting(req, only, opts = {}) {
+  // "Add servers from existing records": a user who may view passwords vouches for the records' addresses, so a server that sits at another address than its record is moved to it.
+  const actor = opts.applyAddresses && (req.user.isSuper || req.user.can_view_passwords) ? Object.assign(Object.create(req), { addressAuthority: { priv: true, sup: !!req.user.isSuper } }) : req;
   const pages = (await db.query("SELECT id, slug, title, config FROM inventory_pages WHERE kind = 'records' ORDER BY id")).rows.filter((p) => req.user.pages.has(`page:${p.slug}`));
   const out = { checked: 0, created: 0, updated: 0, unchanged: 0, exists: 0, skipped: 0, notes: [] };
   for (const page of pages) {
@@ -226,10 +234,10 @@ async function syncExisting(req, only) {
       const kind = kindOf(osTypeOf(page, r), osVersionOf(page, r));
       if (!kind || (only && kind !== only) || (kind === 'hyperv' && !isVenvPage(page))) continue;
       out.checked++;
-      const x = await safeSync(req, page, r); const who = nameOf(page, r) || ipOf(page, r) || r.id;
+      const x = await safeSync(actor, page, r); const who = nameOf(page, r) || ipOf(page, r) || r.id;
       if (!x) continue;
       if (x.action === 'unchanged') out.unchanged++; else if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; else if (x.action === 'exists') out.exists++; else if (x.action === 'skipped') out.skipped++;
-      if (x.action === 'skipped' || (x.action === 'created' && /disabled/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
+      if (x.action === 'skipped' || x.moved || (x.action === 'created' && /disabled/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
     }
   }
   return out;
@@ -242,17 +250,48 @@ async function syncExisting(req, only) {
 // passwords (what that editor's own save would have done); for any other record the server is added disabled and says why, and an administrator completes it with
 // "Add servers from existing records". An address is never moved by it (that needs the save that changed it).
 // The first pass looks at every hypervisor record; later ones only at the records edited since the previous pass, so a server somebody removed on purpose stays removed
-// until its record is edited again (exactly as with a save). Servers whose record was deleted / decommissioned / is no longer a hypervisor are switched off on every pass.
+// until its record is edited again (exactly as with a save). A server that sits at another address than its record is moved to it on every pass when the audit trail says a user who may
+// view passwords changed that address (a superadmin also moves a server that keeps its own login); an address changed by anyone else waits for "Add servers from existing records". Servers whose record was deleted / decommissioned / is no longer a hypervisor are switched off on every pass.
 const AUTO_KEY = 'discovery_autosync';
 const AUTO_MINUTES = () => { const n = parseInt(process.env.DISCOVERY_AUTOSYNC_MINUTES, 10); return Number.isFinite(n) ? Math.max(0, Math.min(1440, n)) : 10; };   // 0 = off
 const SYSTEM = { id: null, email: 'system (automatic sync)', isSuper: false, canWrite: true, can_view_passwords: false, pages: new Set(Object.keys(TABLE)) };
 let sweeping = false; let autoTimer = null;
 
-/** May this user's saves bring a stored password to a discovery server? (superadmin, or the "view passwords" permission) */
-async function mayViewPasswords(userId) {
-  if (!userId) return false;
+/** What this user may be trusted with: priv = may view passwords (the "view passwords" permission, or superadmin), sup = superadmin. An inactive user may nothing. */
+async function rightsOf(userId) {
+  if (!userId) return { priv: false, sup: false };
   const { rows } = await db.query('SELECT can_view_passwords, role FROM users WHERE id = $1 AND is_active', [userId]);
-  return !!rows[0] && !!(rows[0].can_view_passwords || rows[0].role === 'superadmin');
+  const u = rows[0]; if (!u) return { priv: false, sup: false };
+  const sup = u.role === 'superadmin';
+  return { priv: sup || !!u.can_view_passwords, sup };
+}
+const mayViewPasswords = async (userId) => (await rightsOf(userId)).priv;
+
+/** The data keys of the page's IP fields: the audit trail of a record names the fields every save changed. */
+const ipKeys = (page) => (page.config.fields || []).filter((x) => x.type !== 'password' && x.type !== 'hostname_suggest'
+  && (x.role === 'ip' || x.type === 'ip' || /^(ip|ip[\s_-]*address|host[\s_-]*ip|server[\s_-]*ip|(mgmt|management)[\s_-]*ip)$/i.test(label(x)))).map((x) => x.key);
+
+/**
+ * Who last changed this record's address through the record form, and what that user may be trusted with ({ priv, sup }); null when nobody who may view passwords did.
+ * A spreadsheet import after that change is not audited per record, so the address may be somebody else's since: no authority then.
+ */
+async function addressAuthority(page, rec) {
+  const keys = ipKeys(page);
+  if (!keys.length) return null;
+  const { rows } = await db.query(`SELECT a.user_id FROM audit_logs a WHERE a.action = 'update' AND a.entity = $1 AND a.entity_id = $2 AND a.details->'changed' ?| $3::text[]
+      AND NOT EXISTS (SELECT 1 FROM audit_logs b WHERE b.action = 'import' AND b.entity = a.entity AND b.id > a.id) ORDER BY a.id DESC LIMIT 1`, [`page:${page.slug}`, String(rec.id), keys]);
+  if (!rows[0]) return null;
+  const r = await rightsOf(rows[0].user_id);
+  return r.priv ? r : null;
+}
+
+/** Map(record id -> [{ kind, host }]) of every discovery server that was registered from a record. */
+async function linkedHosts() {
+  const m = new Map();
+  for (const [kind, t] of Object.entries(TABLE)) {
+    for (const s of (await db.query(`SELECT record_id, host FROM ${t} WHERE record_id IS NOT NULL`)).rows) { const k = String(s.record_id); if (!m.has(k)) m.set(k, []); m.get(k).push({ kind, host: String(s.host || '') }); }
+  }
+  return m;
 }
 
 /**
@@ -269,11 +308,12 @@ async function autoRegister(opts = {}) {
     const pages = (await db.query("SELECT id, slug, title, config FROM inventory_pages WHERE kind = 'records' ORDER BY id")).rows;
     const byId = new Map(pages.map((p) => [String(p.id), p]));
     const editors = new Map();
-    const actor = async (rec) => {
+    const actor = async (rec, authority) => {
       const id = rec.updated_by || null;
       if (!editors.has(id)) editors.set(id, await mayViewPasswords(id));
-      return { user: { ...SYSTEM, can_view_passwords: editors.get(id) } };
+      return { user: { ...SYSTEM, can_view_passwords: editors.get(id) }, ...(authority ? { addressAuthority: authority } : {}) };
     };
+    const hosts = await linkedHosts();
     const out = { checked: 0, created: 0, updated: 0, detached: 0, full: !since };
     const count = (x) => { if (!x) return; if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; out.detached += x.off || 0; };
     const seen = new Set();
@@ -284,9 +324,12 @@ async function autoRegister(opts = {}) {
         const kind = kindOf(osTypeOf(page, r), osVersionOf(page, r));
         if (!kind || (kind === 'hyperv' && !isVenvPage(page))) continue;
         seen.add(String(r.id));
-        if (since && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
+        // Edited since the previous pass, or its server sits at another address than the record (the save that changed it could not move it): then the audit trail says who may vouch for it.
+        const ip = ipOf(page, r).toLowerCase();
+        const apart = !!ip && (hosts.get(String(r.id)) || []).some((s) => s.kind === kind && s.host.toLowerCase() !== ip);
+        if (since && !apart && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
         out.checked++;
-        count(await safeSync(await actor(r), page, r));
+        count(await safeSync(await actor(r, apart ? await addressAuthority(page, r) : null), page, r));
       }
     }
     // Servers whose record was deleted for good, decommissioned, or is no longer a hypervisor of their kind.

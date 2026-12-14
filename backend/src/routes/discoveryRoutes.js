@@ -26,7 +26,7 @@ module.exports = (typeKey) => {
 
   // Register the hosts already in the inventory whose OS Type belongs to this discovery (the same thing that happens when such a record is saved).
   r.post('/sync-records', h(async (req, res) => {
-    const out = await require('../services/discoveryRegistrationService').syncExisting(req, typeKey);
+    const out = await require('../services/discoveryRegistrationService').syncExisting(req, typeKey, { applyAddresses: true });
     require('../services/auditService').audit(req, 'sync_records', typeKey, null, { checked: out.checked, created: out.created, updated: out.updated });
     res.json(out);
   }));
