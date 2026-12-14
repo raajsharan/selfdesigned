@@ -42,3 +42,6 @@ CREATE TABLE IF NOT EXISTS hyperv_snapshots (
   description TEXT,
   created_at  TIMESTAMPTZ
 );
+
+-- Hosts whose PowerShell is older than 5.1 are read by a playbook that does not use the Ansible Windows modules (set by hand, or by the first run that needed it).
+ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS compat_mode BOOLEAN NOT NULL DEFAULT FALSE;

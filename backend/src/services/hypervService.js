@@ -6,6 +6,11 @@ const { decrypt } = require('../utils/crypto');
 const { runPlaybook } = require('./ansibleRunner');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/hyperv_discover.yml');
+// Compatibility mode: Ansible's own Windows modules need PowerShell 5.1 on the host, so a host with less answers "Ansible requires PowerShell v5.1" (a few others fail in the
+// module wrapper with "Module result deserialization failed"). That playbook copies a PowerShell script over and runs it (ansible.builtin.script, no Windows modules), which
+// needs only PowerShell 3.0 and the Hyper-V module. A host is read that way when its server row says so (compat_mode), or once, automatically, after one of these two answers.
+const PLAYBOOK_COMPAT = path.resolve(__dirname, '../../ansible/hyperv_discover_compat.yml');
+const NEEDS_COMPAT = /requires PowerShell v?\d|Module result deserialization failed/i;
 const NONE = '-';   // placeholder stored for a password that is not known yet
 const passwordOf = (enc) => { try { const v = enc ? decrypt(enc) : ''; return v && v !== NONE ? v : ''; } catch { return ''; } };
 const MSG = {
@@ -61,13 +66,25 @@ async function ask(server, listVms) {
   const password = passwordOf(server.password_encrypted);
   if (!server.username || server.username === NONE || !password) throw new Error('No login saved: enter the username and password for this server');
   const via = await transportOf(server.host);
-  const r = await runPlaybook({ playbook: PLAYBOOK, marker: 'HYPERV_JSON', payload: true, winrm: via.winrm, asset: { host: server.host, os: 'windows', username: server.username, password }, vars: { list_vms: !!listVms } });
-  if (r.kind !== 'present') {
+  const run = (playbook) => runPlaybook({ playbook, marker: 'HYPERV_JSON', payload: true, winrm: via.winrm, asset: { host: server.host, os: 'windows', username: server.username, password }, vars: { list_vms: !!listVms } });
+  // What a failed run says, as one readable sentence. `where` adds how the host was reached (and that it was read in compatibility mode).
+  const explain = (r, compat, where = true) => {
     const why = r.kind === 'failed' ? r.msg : `${MSG[r.kind] || r.kind}${r.msg ? `: ${r.msg}` : ''}`;
-    if (via.winrm && /winrm or requests is not installed|No module named '?winrm|requests_ntlm/i.test(`${r.msg || ''} ${r.log || ''}`)) throw new Error(`This host answers on WinRM, but the server that runs Ansible has no WinRM support. Install it there ("pip install pywinrm"), or start OpenSSH Server on the host.`);
-    throw new Error(via.winrm ? `${why} (over ${via.name})` : why);
+    if (via.winrm && /winrm or requests is not installed|No module named '?winrm|requests_ntlm/i.test(`${r.msg || ''} ${r.log || ''}`)) return `This host answers on WinRM, but the server that runs Ansible has no WinRM support. Install it there ("pip install pywinrm"), or start OpenSSH Server on the host.`;
+    if (!where) return why;
+    return via.winrm ? `${why} (over ${via.name}${compat ? ', compatibility mode' : ''})` : `${why}${compat ? ' (compatibility mode)' : ''}`;
+  };
+
+  let compat = !!server.compat_mode;   // set on the server row (by hand, or by an earlier run that needed it): go straight to the playbook that works on an old PowerShell
+  let r = await run(compat ? PLAYBOOK_COMPAT : PLAYBOOK);
+  if (r.kind !== 'present' && !compat && NEEDS_COMPAT.test(r.msg || '')) {
+    const again = await run(PLAYBOOK_COMPAT);
+    if (again.kind !== 'present') throw new Error(`${explain(r, false)}. Compatibility mode, which collects without Ansible's Windows modules, was tried as well and failed: ${explain(again, true, false)}`);
+    r = again; compat = true;
+    if (server.id) await db.query('UPDATE hyperv_servers SET compat_mode = TRUE WHERE id = $1', [server.id]);   // the next runs skip the attempt that cannot work
   }
-  return { data: r.data, via: via.name };
+  if (r.kind !== 'present') throw new Error(explain(r, compat));
+  return { data: r.data, via: compat ? `${via.name}, compatibility mode` : via.name, compat };
 }
 
 // What the host reports is data from a machine we do not control (and from guests): every value is checked and cut to its column before it is stored.
@@ -83,7 +100,7 @@ async function discover(serverId) {
     const server = rows[0];
     if (!server) throw new Error('Server not found');
     try {
-      const { data: doc } = await ask(server, true);
+      const { data: doc, compat } = await ask(server, true);
       const host = text(doc.host, 255) || server.host;
       const vms = list(doc.vms).filter((v) => v && v.guid && v.name);
       await db.withTx(async (c) => {
@@ -108,9 +125,9 @@ async function discover(serverId) {
         await c.query('UPDATE hyperv_servers SET last_discovery_at = now(), last_error = NULL WHERE id = $1', [serverId]);
       });
       try { await require('../controllers/macMappingController').fillVmIps('hyperv_vms', serverId); } catch (e) { console.error('[hyperv] MAC mapping fill failed:', e.message); }
-      return { server: server.name, host, vms: vms.length };
+      return { server: server.name, host, vms: vms.length, ...(compat ? { compat: true } : {}) };
     } catch (e) {
-      await db.query('UPDATE hyperv_servers SET last_error = $2 WHERE id = $1', [serverId, String(e.message).slice(0, 500)]);
+      await db.query('UPDATE hyperv_servers SET last_error = $2 WHERE id = $1', [serverId, String(e.message).slice(0, 800)]);   // 800: a failure in both modes says two things
       throw e;
     }
   });

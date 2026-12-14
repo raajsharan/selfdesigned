@@ -24,6 +24,8 @@ const SERVER_FIELDS = {
     { name: 'verify_ssl', label: 'Verify TLS certificate', type: 'bool', default: true }, { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
   hyperv: [{ name: 'name', label: 'Name', required: true }, { name: 'host', label: 'Hyper-V host', required: true, help: 'Hostname or IP, without https://. The host needs OpenSSH Server and the Hyper-V PowerShell module.' },
     { name: 'username', label: 'Username', required: true, help: 'An administrator of the host, e.g. Administrator or DOMAIN\\user', max: 128 }, { name: 'password', label: 'Password', type: 'password', required: true },
+    { name: 'compat_mode', label: 'Compatibility mode (host has PowerShell older than 5.1)', type: 'bool', default: false,
+      help: 'Reads the VMs without the Ansible Windows modules, which stop with "Ansible requires PowerShell v5.1" on an older host. It turns itself on when a host answers that. The host still needs PowerShell 3.0 or newer and the Hyper-V module. To fix it for good, install PowerShell 5.1 (Windows Management Framework 5.1) on the host, then turn this off.' },
     { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
 const HOST_WORD = { vmware: 'Host', proxmox: 'Node', hyperv: 'Hyper-V host' };
@@ -232,8 +234,11 @@ export default function DiscoveryPage({ type, title, sub }) {
         <InputNumber min={15} max={10080} value={sched.interval_minutes} onChange={(v) => v && setSched({ ...sched, interval_minutes: v })} onBlur={() => saveSched({})} style={{ width: 90 }} /><span>minutes{sched.last_run ? ` (last run ${dayjs(sched.last_run).format('D MMM HH:mm')})` : ''}</span></div>}
       <CrudTable key={tableKey} path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}
         transform={(rows) => { setServers(rows); return rows; }}
-        columns={[{ title: 'Name', dataIndex: 'name' }, { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
-          { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') }, { title: 'Last error', dataIndex: 'last_error', ellipsis: true, render: (v) => v ? <span style={{ color: '#cf1322' }}>{v}</span> : '-' }]}
+        columns={[{ title: 'Name', dataIndex: 'name', render: (v, r) => (r.compat_mode ? <span>{v}<Tooltip title="This host has a PowerShell older than 5.1, so its VMs are read without Ansible's Windows modules. Turn Compatibility mode off (Edit) after the host is upgraded to PowerShell 5.1."><Tag color="blue" style={{ marginLeft: 8, cursor: 'help' }}>compatibility mode</Tag></Tooltip></span> : v) },
+          { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
+          { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') },
+          // The error wraps inside a column of its own width (it can be several sentences) instead of running off the right edge of the page.
+          { title: 'Last error', dataIndex: 'last_error', render: (v) => v ? <span style={{ color: '#cf1322', display: 'block', minWidth: 260, maxWidth: 560, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{v}</span> : '-' }]}
         extraActions={(r) => <><Button size="small" onClick={async () => { try { const t = (await api.post(`/${type}/servers/${r.id}/test`)).data; message.success(t && t.via ? `Connection OK (over ${t.via})` : 'Connection OK'); } catch (e) { message.error(errMsg(e)); } }}>Test</Button>
           <Button size="small" type="primary" loading={running === r.id} disabled={!!running && running !== r.id} onClick={() => discover(r.id)}>Discover</Button></>} /></>) },
   ];

@@ -1,0 +1,27 @@
+# Compatibility mode for hyperv_discover.yml: the same VM list for a host whose PowerShell is older than 5.1.
+# Ansible's Windows modules (win_shell ...) stop with "Ansible requires PowerShell v5.1" on such a host. ansible.builtin.script is not one of them:
+# it copies hyperv_discover_compat.ps1 to the host and runs it, so the host needs only PowerShell 3.0 and the Hyper-V PowerShell module.
+# Driven by backend/src/services/hypervService.js, same inventory (a single Windows host named "target", over SSH or WinRM) and same variables:
+#   list_vms   false = only prove the Hyper-V module and the right to list VMs (the "Test" button)
+# The last task prints  HYPERV_JSON|<base64 of a JSON document>  exactly like hyperv_discover.yml.
+- name: Read the VMs of a Hyper-V host with an older PowerShell
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Run the collection script on the host
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/hyperv_discover_compat.ps1 -ListVms {{ 1 if list_vms | bool else 0 }}"
+        executable: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+      register: hv
+      changed_when: false
+    - name: Fail with the host's own message when something went wrong
+      ansible.builtin.fail:
+        msg: "{{ hv.stdout | trim }}"
+      when: "'AGENT_ERROR' in hv.stdout"
+    - name: Fail when the host did not answer with the data
+      ansible.builtin.fail:
+        msg: "The host did not return the VM data ({{ (hv.stdout ~ ' ' ~ (hv.stderr | default(''))) | trim | truncate(200) }})"
+      when: "'HYPERV_B64:' not in hv.stdout"
+    - name: Report
+      ansible.builtin.debug:
+        msg: "HYPERV_JSON|{{ (hv.stdout | regex_findall('HYPERV_B64:([A-Za-z0-9+/=]+)'))[0] }}"

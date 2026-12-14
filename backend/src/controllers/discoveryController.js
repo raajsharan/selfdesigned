@@ -36,7 +36,7 @@ const TYPES = {
   hyperv: {
     serversTable: 'hyperv_servers', vmsTable: 'hyperv_vms', snapTable: 'hyperv_snapshots', secrets: { password: 'password_encrypted' },
     needs: (b) => (b.username && b.password ? null : 'username and password are required'),
-    serverCols: ['name', 'host', 'username', 'enabled'],
+    serverCols: ['name', 'host', 'username', 'enabled', 'compat_mode'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vm_guid AS ref, v.name, v.state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
       v.cpu_count, v.memory_mb, s.host AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, ('Generation ' || v.generation) AS extra,
       v.guest_hostname, v.disk_gb, (v.state IN ('Off', 'Saved')) AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, NULL::text AS folder
