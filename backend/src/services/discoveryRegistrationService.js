@@ -106,8 +106,7 @@ async function sync(req, page, rec, typed = {}, before = null) {
   const kind = kindOf(os, osVersionOf(page, rec));
   const state = rec.is_deleted ? 'deleted' : rec.is_decommissioned ? 'decommissioned' : null;
   // No longer a hypervisor (or gone): every server registered from this record stops being discovered. (Detaching never needs the discovery page's write access: it only switches off.)
-  if (!kind || state) return switchedOff(rec.id ? await detach(req, [rec.id], null, reasonFor(state, os)) : []);
-  if (kind === 'hyperv' && !isVenvPage(page)) return null;
+  if (!kind || state || (kind === 'hyperv' && !isVenvPage(page))) return switchedOff(rec.id ? await detach(req, [rec.id], null, reasonFor(state, kind === 'hyperv' ? '' : os)) : []);
   const off = rec.id ? await detach(req, [rec.id], kind, reasonFor(null, os, kind)) : [];   // registered for another kind before: that one is off now
   const x = await register(req, page, rec, typed, before, os, kind);
   return off.length ? { ...(x || { kind, action: 'detached' }), off: off.length, message: [x && x.message, `Switched off: ${off.join(', ')}.`].filter(Boolean).join(' ') } : x;
@@ -129,7 +128,8 @@ async function register(req, page, rec, typed, before, os, kind) {
 
   const found = (await db.query(`SELECT * FROM ${table} WHERE record_id = $1 OR detached_record_id = $1 OR lower(host) = lower($2) ORDER BY (record_id = $1) DESC NULLS LAST, (detached_record_id = $1) DESC NULLS LAST LIMIT 1`, [rec.id, host])).rows[0];
   // Switched off earlier because the record stopped being this kind (or was deleted / decommissioned) and now is one again: it is the record's entry once more.
-  const revived = !!found && !same(found.record_id, rec.id) && same(found.detached_record_id, rec.id);
+  const orphan = !!found && found.record_id === null && found.detached_record_id !== null && !same(found.detached_record_id, rec.id) && String(found.host).toLowerCase() === host.toLowerCase();
+  const revived = !!found && !same(found.record_id, rec.id) && (same(found.detached_record_id, rec.id) || orphan);
   if (revived) { await db.query(`UPDATE ${table} SET record_id = $2, detached_record_id = NULL WHERE id = $1`, [found.id, rec.id]); found.record_id = rec.id; found.detached_record_id = null; }
   if (found && !same(found.record_id, rec.id)) return { kind, action: 'exists', id: found.id, message: `Already in ${LABEL[kind]} as "${found.name}".` };
 
@@ -166,9 +166,9 @@ async function register(req, page, rec, typed, before, os, kind) {
   // button "Add servers from existing records" applies it (req.addressAuthority). A superadmin, who may read every login anyway, also moves a server that keeps its own login
   // (the record has none, or the server signs in with an API token). An address changed by anyone else never moves it.
   const sets = []; const v = [];
-  const moved = found.host !== host; const incomplete = !found.enabled && loginMissing(found);
+  const moved = String(found.host).toLowerCase() !== host.toLowerCase(); const incomplete = !found.enabled && loginMissing(found);
   const tokenLocked = !!(found.token_id && hasSecret(found.token_secret_encrypted));
-  const addressChangedNow = !!before && ipOf(page, before) !== host;
+  const addressChangedNow = !!before && ipOf(page, before).toLowerCase() !== host.toLowerCase();
   const vouch = req.addressAuthority || {};
   const trusted = (addressChangedNow && mayUse) || !!vouch.priv;                       // may the record's own login go to the new address?
   const trustedSuper = (addressChangedNow && !!req.user.isSuper) || !!vouch.sup;       // may the server's own login go there?
@@ -186,12 +186,12 @@ async function register(req, page, rec, typed, before, os, kind) {
   const wasName = before ? nameOf(page, before) : ''; const isName = nameOf(page, rec);
   if (wasName && isName && wasName.toLowerCase() !== isName.toLowerCase() && String(found.name).toLowerCase() === wasName.toLowerCase()) { v.push(await freeName(table, isName)); sets.push(`name = $${v.length}`); }
   // ESXi <-> vCenter: the OS Type of this very save says whether the server is a standalone host.
-  if (kind === 'vmware' && before && /esxi/i.test(osTypeOf(page, before)) !== /esxi/i.test(os) && found.is_standalone_esxi !== /esxi/i.test(os)) { v.push(/esxi/i.test(os)); sets.push(`is_standalone_esxi = $${v.length}`); }
+  if (kind === 'vmware' && ((before && /esxi/i.test(osTypeOf(page, before)) !== /esxi/i.test(os)) || revived) && found.is_standalone_esxi !== /esxi/i.test(os)) { v.push(/esxi/i.test(os)); sets.push(`is_standalone_esxi = $${v.length}`); }
   if (!sets.length) {
     if (moved) message = tokenLocked ? `The record's IP address changed, but "${found.name}" signs in with an API token, which is never sent to a new address on its own. Change its address in ${LABEL[kind]} > Servers and enter the token secret again, or let a superadmin save the record's address.`
       : `The record's IP address changed, but "${found.name}" keeps its old address: its saved login is only sent to a new address when the password is typed in the same save (or the address is changed by a user who may view passwords). Save the record again with the password typed in, or have someone who may view passwords press "Add servers from existing records" here, or change the server's address in ${LABEL[kind]} > Servers.`;
     else if (incomplete && !complete) message = `"${found.name}" is still disabled: ${why}.`;
-    return { kind, action: revived ? 'updated' : 'unchanged', id: found.id, ...(revived && !message ? { message: `${LABEL[kind]} entry "${found.name}" is the record's again, but it stays disabled: it has no usable login.` } : message ? { message } : {}) };
+    return { kind, action: revived ? 'updated' : 'unchanged', id: found.id, ...(revived && !message && !found.enabled ? { message: `${LABEL[kind]} entry "${found.name}" is the record's again, but it stays disabled: it has no usable login.` } : message ? { message } : {}) };
   }
   v.push(found.id); await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${v.length}`, v);
   audit(req, 'update', `${kind}_server`, found.id, { name: found.name, source: 'inventory record' });
@@ -238,7 +238,7 @@ async function syncExisting(req, only, opts = {}) {
       const x = await safeSync(actor, page, r); const who = nameOf(page, r) || ipOf(page, r) || r.id;
       if (!x) continue;
       if (x.action === 'unchanged') out.unchanged++; else if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; else if (x.action === 'exists') out.exists++; else if (x.action === 'skipped') out.skipped++;
-      if (x.action === 'skipped' || x.action === 'exists' || x.moved || (x.action === 'created' && /disabled/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
+      if (x.action === 'skipped' || (x.action === 'exists' && /already covered/.test(x.message || '')) || x.moved || (x.action === 'created' && /disabled/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
     }
   }
   return out;
@@ -247,8 +247,8 @@ async function syncExisting(req, only, opts = {}) {
 // ---------------------------------------------------------------------------------------- the automatic catch-up
 // A save registers its record through that one request, with that user's rights, and never again. The catch-up goes over the records by itself (at start-up and every few
 // minutes), so a host that was skipped (the editor had no write access to the discovery page), saved before this existed, or changed by an import / another tool is added to
-// Migration & Discovery without anyone pressing anything. It has no rights of its own to lend: a stored password is copied only when the record's LAST EDITOR may view
-// passwords (what that editor's own save would have done); for any other record the server is added disabled and says why, and an administrator completes it with
+// Migration & Discovery without anyone pressing anything. It has no rights of its own to lend: a stored password is copied only when the user who last SAVED the record in the
+// form (the audit trail; not updated_by, which bulk actions also set) may view passwords; for any other record the server is added disabled and says why, and an administrator completes it with
 // "Add servers from existing records". An address is never moved by it (that needs the save that changed it).
 // The first pass looks at every hypervisor record; later ones only at the records edited since the previous pass, so a server somebody removed on purpose stays removed
 // until its record is edited again (exactly as with a save). A server that sits at another address than its record is moved to it on every pass when the audit trail says a user who may
@@ -269,6 +269,12 @@ async function rightsOf(userId) {
 }
 const mayViewPasswords = async (userId) => (await rightsOf(userId)).priv;
 
+/** The user who last saved this record through the form (create / update in the audit trail). updated_by is no substitute: a bulk status change or a tag assignment sets it without any registration. */
+async function formEditor(page, rec) {
+  const { rows } = await db.query(`SELECT user_id FROM audit_logs WHERE entity = $1 AND entity_id = $2 AND action IN ('create', 'update') ORDER BY id DESC LIMIT 1`, [`page:${page.slug}`, String(rec.id)]);
+  return rows[0] ? rows[0].user_id : null;
+}
+
 /** The data keys of the page's IP fields: the audit trail of a record names the fields every save changed. */
 const ipKeys = (page) => (page.config.fields || []).filter((x) => x.type !== 'password' && x.type !== 'hostname_suggest'
   && (x.role === 'ip' || x.type === 'ip' || /^(ip|ip[\s_-]*address|host[\s_-]*ip|server[\s_-]*ip|(mgmt|management)[\s_-]*ip)$/i.test(label(x)))).map((x) => x.key);
@@ -278,8 +284,11 @@ const ipKeys = (page) => (page.config.fields || []).filter((x) => x.type !== 'pa
  * A spreadsheet import after that change is not audited per record, so the address may be somebody else's since: no authority then.
  */
 async function addressAuthority(page, rec) {
-  const keys = ipKeys(page);
-  if (!keys.length) return null;
+  const all = ipKeys(page);
+  if (!all.length) return null;
+  const ip = ipOf(page, rec).toLowerCase();
+  const holding = all.filter((k) => String((rec.data || {})[k] ?? '').trim().toLowerCase() === ip);   // an edit of another IP-typed field (a BMC address ...) says nothing about this address
+  const keys = holding.length ? holding : all;
   const { rows } = await db.query(`SELECT a.user_id FROM audit_logs a WHERE a.action = 'update' AND a.entity = $1 AND a.entity_id = $2 AND a.details->'changed' ?| $3::text[]
       AND NOT EXISTS (SELECT 1 FROM audit_logs b WHERE b.action = 'import' AND b.entity = a.entity AND b.id > a.id) ORDER BY a.id DESC LIMIT 1`, [`page:${page.slug}`, String(rec.id), keys]);
   if (!rows[0]) return null;
@@ -306,20 +315,25 @@ async function autoRegister(opts = {}) {
   try {
     const began = (await db.query('SELECT now() AS t')).rows[0].t;
     const state = await getSetting(AUTO_KEY, {});
-    const since = !opts.full && state.at && state.rules === AUTO_RULES ? new Date(new Date(state.at).getTime() - (Number.isFinite(opts.marginMs) ? opts.marginMs : 5000)) : null;   // a few seconds of margin for a save that was still in flight
+    const since = !opts.full && state.at && state.rules === AUTO_RULES ? new Date(new Date(state.at).getTime() - (Number.isFinite(opts.marginMs) ? opts.marginMs : 120000)) : null;   // two minutes of margin: updated_at is the time a (long) transaction BEGAN
     const pages = (await db.query("SELECT id, slug, title, config FROM inventory_pages WHERE kind = 'records' ORDER BY id")).rows;
     const byId = new Map(pages.map((p) => [String(p.id), p]));
     const editors = new Map();
-    const actor = async (rec, authority) => {
-      const id = rec.updated_by || null;
+    const actor = async (page, rec, authority) => {
+      const id = rec.secrets && Object.keys(rec.secrets).length ? await formEditor(page, rec) : null;   // no password on the record: nothing to lend
       if (!editors.has(id)) editors.set(id, await mayViewPasswords(id));
       return { user: { ...SYSTEM, can_view_passwords: editors.get(id) }, ...(authority ? { addressAuthority: authority } : {}) };
     };
     const hosts = await linkedHosts();
-    const out = { checked: 0, created: 0, updated: 0, detached: 0, full: !since };
+    const out = { checked: 0, created: 0, updated: 0, detached: 0, full: !since, failed: [] };
+    const retry = new Set((since && Array.isArray(state.retry) ? state.retry : []).map(String));   // the records that failed last time
     const count = (x) => { if (!x) return; if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; out.detached += x.off || 0; };
     out.notes = [];   // the records that are NOT reflected, and why (also written to the log)
-    const note = (page, r, x) => { if (x && (x.action === 'skipped' || x.action === 'exists' || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || '')) || (x.action === 'created' && /disabled/.test(x.message || '')))) out.notes.push(`${nameOf(page, r) || r.id} (${ipOf(page, r) || 'no IP'}): ${x.message}`); };
+    const note = (page, r, x) => { if (x && (x.action === 'skipped' || (x.action === 'exists' && /already covered/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || '')) || (x.action === 'created' && /disabled/.test(x.message || '')))) out.notes.push(`${nameOf(page, r) || r.id} (${ipOf(page, r) || 'no IP'}): ${x.message}`); };
+    const attempt = async (page, r, authority) => {
+      try { return await sync(await actor(page, r, authority), page, r, {}, null); }
+      catch (e) { out.failed.push(String(r.id)); out.notes.push(`${nameOf(page, r) || r.id} (${ipOf(page, r) || 'no IP'}): could not be registered: ${String(e.message).slice(0, 200)}`); return null; }
+    };
     const seen = new Set();
     for (const page of pages) {
       // Records that mention a hypervisor anywhere are looked at; the exact test is kindOf.
@@ -331,9 +345,9 @@ async function autoRegister(opts = {}) {
         // Edited since the previous pass, or its server sits at another address than the record (the save that changed it could not move it): then the audit trail says who may vouch for it.
         const ip = ipOf(page, r).toLowerCase();
         const apart = !!ip && (hosts.get(String(r.id)) || []).some((s) => s.kind === kind && s.host.toLowerCase() !== ip);
-        if (since && !apart && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
+        if (since && !apart && !retry.has(String(r.id)) && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
         out.checked++;
-        const x = await safeSync(await actor(r, apart ? await addressAuthority(page, r) : null), page, r);
+        const x = await attempt(page, r, apart ? await addressAuthority(page, r) : null);
         count(x); note(page, r, x);
       }
     }
@@ -344,9 +358,9 @@ async function autoRegister(opts = {}) {
       if (seen.has(id)) continue;
       const rec = (await db.query('SELECT * FROM inventory_records WHERE id = $1', [id])).rows[0];
       const page = rec && byId.get(String(rec.page_id));
-      count(rec && page ? await safeSync(await actor(rec), page, rec) : await release({ user: SYSTEM }, [id], 'deleted'));
+      count(rec && page ? await safeSync(await actor(page, rec), page, rec) : await release({ user: SYSTEM }, [id], 'deleted'));
     }
-    await setSetting(AUTO_KEY, { at: new Date(began).toISOString(), rules: AUTO_RULES });
+    await setSetting(AUTO_KEY, { at: new Date(began).toISOString(), rules: AUTO_RULES, retry: out.failed.slice(0, 200) });
     for (const n of out.notes.slice(0, 10)) console.log(`[discovery] automatic sync, not reflected: ${n}`);
     if (out.created || out.updated || out.detached) console.log(`[discovery] automatic sync: ${out.created} added, ${out.updated} updated, ${out.detached} switched off (${out.checked} records looked at)`);
     return out;

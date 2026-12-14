@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action  ON audit_logs (action);
+CREATE INDEX IF NOT EXISTS idx_audit_entity  ON audit_logs (entity, entity_id);   -- what happened to one record (the discovery catch-up reads it)
 
 CREATE TABLE IF NOT EXISTS app_settings (
   key        VARCHAR(64) PRIMARY KEY,
