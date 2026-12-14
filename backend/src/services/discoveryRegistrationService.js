@@ -140,9 +140,10 @@ async function register(req, page, rec, typed, before, os, kind) {
 
   if (!found) {
     // One Proxmox server reads its whole cluster: a node that a registered server already lists is not registered again (each would list every VM).
+    // Not for "pve", the installer's default node name: independent hosts all carry it, so it says nothing about a shared cluster (and would hide every other host named so).
     if (kind === 'proxmox') {
       const node = nameOf(page, rec);
-      const covered = node && (await db.query('SELECT s.name FROM proxmox_servers s JOIN proxmox_vms v ON v.server_id = s.id WHERE lower(v.node) = lower($1) OR lower(v.node) = lower(split_part($1, \'.\', 1)) LIMIT 1', [node])).rows[0];
+      const covered = node && !/^pve$/i.test(String(node).split('.')[0]) && (await db.query('SELECT s.name FROM proxmox_servers s JOIN proxmox_vms v ON v.server_id = s.id WHERE lower(v.node) = lower($1) OR lower(v.node) = lower(split_part($1, \'.\', 1)) LIMIT 1', [node])).rows[0];
       if (covered) return { kind, action: 'exists', message: `The node "${node}" is already covered by "${covered.name}" in ${LABEL[kind]} (one Proxmox server reads the whole cluster).` };
     }
     const name = await freeName(table, nameOf(page, rec) || host); const err = why && `Login missing: ${why}, then enable the server here.`; const pwEnc = encrypt(password || NONE);
@@ -237,7 +238,7 @@ async function syncExisting(req, only, opts = {}) {
       const x = await safeSync(actor, page, r); const who = nameOf(page, r) || ipOf(page, r) || r.id;
       if (!x) continue;
       if (x.action === 'unchanged') out.unchanged++; else if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; else if (x.action === 'exists') out.exists++; else if (x.action === 'skipped') out.skipped++;
-      if (x.action === 'skipped' || x.moved || (x.action === 'created' && /disabled/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
+      if (x.action === 'skipped' || x.action === 'exists' || x.moved || (x.action === 'created' && /disabled/.test(x.message || '')) || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || ''))) out.notes.push(`${who}: ${x.message}`);
     }
   }
   return out;
@@ -253,6 +254,7 @@ async function syncExisting(req, only, opts = {}) {
 // until its record is edited again (exactly as with a save). A server that sits at another address than its record is moved to it on every pass when the audit trail says a user who may
 // view passwords changed that address (a superadmin also moves a server that keeps its own login); an address changed by anyone else waits for "Add servers from existing records". Servers whose record was deleted / decommissioned / is no longer a hypervisor are switched off on every pass.
 const AUTO_KEY = 'discovery_autosync';
+const AUTO_RULES = 2;   // raised whenever the rules of registration change in a way that frees records an earlier version skipped: the next pass then looks at every record once
 const AUTO_MINUTES = () => { const n = parseInt(process.env.DISCOVERY_AUTOSYNC_MINUTES, 10); return Number.isFinite(n) ? Math.max(0, Math.min(1440, n)) : 10; };   // 0 = off
 const SYSTEM = { id: null, email: 'system (automatic sync)', isSuper: false, canWrite: true, can_view_passwords: false, pages: new Set(Object.keys(TABLE)) };
 let sweeping = false; let autoTimer = null;
@@ -304,7 +306,7 @@ async function autoRegister(opts = {}) {
   try {
     const began = (await db.query('SELECT now() AS t')).rows[0].t;
     const state = await getSetting(AUTO_KEY, {});
-    const since = !opts.full && state.at ? new Date(new Date(state.at).getTime() - (Number.isFinite(opts.marginMs) ? opts.marginMs : 5000)) : null;   // a few seconds of margin for a save that was still in flight
+    const since = !opts.full && state.at && state.rules === AUTO_RULES ? new Date(new Date(state.at).getTime() - (Number.isFinite(opts.marginMs) ? opts.marginMs : 5000)) : null;   // a few seconds of margin for a save that was still in flight
     const pages = (await db.query("SELECT id, slug, title, config FROM inventory_pages WHERE kind = 'records' ORDER BY id")).rows;
     const byId = new Map(pages.map((p) => [String(p.id), p]));
     const editors = new Map();
@@ -316,6 +318,8 @@ async function autoRegister(opts = {}) {
     const hosts = await linkedHosts();
     const out = { checked: 0, created: 0, updated: 0, detached: 0, full: !since };
     const count = (x) => { if (!x) return; if (x.action === 'created') out.created++; else if (x.action === 'updated') out.updated++; out.detached += x.off || 0; };
+    out.notes = [];   // the records that are NOT reflected, and why (also written to the log)
+    const note = (page, r, x) => { if (x && (x.action === 'skipped' || x.action === 'exists' || (x.action === 'unchanged' && /keeps its old address|API token/.test(x.message || '')) || (x.action === 'created' && /disabled/.test(x.message || '')))) out.notes.push(`${nameOf(page, r) || r.id} (${ipOf(page, r) || 'no IP'}): ${x.message}`); };
     const seen = new Set();
     for (const page of pages) {
       // Records that mention a hypervisor anywhere are looked at; the exact test is kindOf.
@@ -329,7 +333,8 @@ async function autoRegister(opts = {}) {
         const apart = !!ip && (hosts.get(String(r.id)) || []).some((s) => s.kind === kind && s.host.toLowerCase() !== ip);
         if (since && !apart && !(r.updated_at && new Date(r.updated_at) >= since)) continue;
         out.checked++;
-        count(await safeSync(await actor(r, apart ? await addressAuthority(page, r) : null), page, r));
+        const x = await safeSync(await actor(r, apart ? await addressAuthority(page, r) : null), page, r);
+        count(x); note(page, r, x);
       }
     }
     // Servers whose record was deleted for good, decommissioned, or is no longer a hypervisor of their kind.
@@ -341,7 +346,8 @@ async function autoRegister(opts = {}) {
       const page = rec && byId.get(String(rec.page_id));
       count(rec && page ? await safeSync(await actor(rec), page, rec) : await release({ user: SYSTEM }, [id], 'deleted'));
     }
-    await setSetting(AUTO_KEY, { at: new Date(began).toISOString() });
+    await setSetting(AUTO_KEY, { at: new Date(began).toISOString(), rules: AUTO_RULES });
+    for (const n of out.notes.slice(0, 10)) console.log(`[discovery] automatic sync, not reflected: ${n}`);
     if (out.created || out.updated || out.detached) console.log(`[discovery] automatic sync: ${out.created} added, ${out.updated} updated, ${out.detached} switched off (${out.checked} records looked at)`);
     return out;
   } finally { sweeping = false; }

@@ -186,7 +186,7 @@ export default function DiscoveryPage({ type, title, sub }) {
     try {
       const r = (await api.post(`/${type}/sync-records`)).data;
       const text = r.checked ? `${r.checked} host record(s) in the inventory: ${r.created} added, ${r.updated} updated, ${r.exists + r.unchanged} already here${r.skipped ? `, ${r.skipped} skipped` : ''}` : `No inventory record with ${RECORD_RULE[type]} was found.`;
-      (r.notes || []).length ? message.warning(`${text}. ${r.notes.slice(0, 3).join(' | ')}`, 10) : message.success(text);
+      (r.notes || []).length ? message.warning(`${text}. ${r.notes.slice(0, 6).join(' | ')}`, 15) : message.success(text);
       api.get(`/${type}/servers`).then((x) => setServers(x.data)); setTableKey((k) => k + 1);
     } catch (e) { message.error(errMsg(e)); } finally { setSyncing(false); }
   };
