@@ -103,15 +103,22 @@ function storagesOf(list) {
   }).filter(Boolean);
 }
 
-/** One node row from what Proxmox said: `item` is the list entry, `st` the node status (cpuinfo, memory, uptime) when it could be read, `stor` its storages. */
+/**
+ * One node row from what Proxmox said: `item` is the list entry, `st` the node status (cpuinfo, memory, uptime) when it could be read, `stor` its storages.
+ * A node whose status is present and is not "online" (offline, unknown) has nothing to measure. A Datacenter Manager still lists it with zeros (uptime 0, maxcpu 0, maxmem 0 ...),
+ * and a stored 0 would read as "just booted"; so its figures stay empty. An online node keeps what it reports, a small or zero uptime included.
+ */
 function nodeRow(remote, item, st, stor) {
-  const cores = num(st && st.cpuinfo && st.cpuinfo.cpus) || num(item.maxcpu);
-  const load = num(st && st.cpu !== undefined ? st.cpu : item.cpu);
-  const mem = st && st.memory ? { total: st.memory.total, used: st.memory.used } : { total: item.maxmem, used: item.mem };
-  const up = num(st && st.uptime !== undefined ? st.uptime : item.uptime);
-  return { remote: clip(remote, 128) || '', node: String(item.node).slice(0, 128), status: clip(item.status, 32), cpu_model: clip(st && st.cpuinfo && st.cpuinfo.model, 255),
-    cpu_cores: cores, cpu_used: cores !== null && load !== null ? Math.round(load * cores * 1000) / 1000 : null,
-    mem_mb_total: mb(mem.total), mem_mb_used: mb(mem.used), storages: storagesOf(stor), uptime_s: up === null ? null : Math.round(up) };
+  const state = clip(item.status, 32);
+  const down = state !== null && state.toLowerCase() !== 'online';   // no status at all is not taken as down
+  const s = down ? null : st;
+  const cores = num(s && s.cpuinfo && s.cpuinfo.cpus) || num(item.maxcpu);
+  const load = num(s && s.cpu !== undefined ? s.cpu : item.cpu);
+  const mem = s && s.memory ? { total: s.memory.total, used: s.memory.used } : { total: item.maxmem, used: item.mem };
+  const up = num(s && s.uptime !== undefined ? s.uptime : item.uptime);
+  return { remote: clip(remote, 128) || '', node: String(item.node).slice(0, 128), status: state, cpu_model: clip(s && s.cpuinfo && s.cpuinfo.model, 255),
+    cpu_cores: down ? null : cores, cpu_used: !down && cores !== null && load !== null ? Math.round(load * cores * 1000) / 1000 : null,
+    mem_mb_total: down ? null : mb(mem.total), mem_mb_used: down ? null : mb(mem.used), storages: storagesOf(stor), uptime_s: down || up === null ? null : Math.round(up) };
 }
 
 /** Proxmox VE: the nodes of the cluster the server belongs to. null when the list could not be read (the stored nodes are then kept). */
@@ -126,7 +133,23 @@ async function pveNodes(server) {
   });
 }
 
-/** Proxmox Datacenter Manager: the node and storage entries that /resources/list carries for every remote, plus (best effort) the status of each node for its CPU model. */
+/**
+ * The content types of the storages of one node of a Datacenter Manager remote, as Map(storage id -> "images,rootdir"). A PDM storage entry of /resources/list has no "content" (PveStorageResource: disk, maxdisk,
+ * id, storage, node, status, shared), so an ISO or backup storage cannot be told from a guest-disk one by it; GET /pve/remotes/{remote}/nodes/{node}/storage lists the node's storages with theirs
+ * (pve_api_types::StorageInfo, "content" a comma separated string; an array is taken as well). Best effort: a login that may not read it, an error or an answer of another shape gives an empty map and the entries stay as they were.
+ */
+async function pdmStorageContent(server, remote, node) {
+  const found = new Map();
+  const list = await pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(node)}/storage`, true).catch(() => null);
+  for (const x of Array.isArray(list) ? list : []) {
+    if (!x || typeof x !== 'object' || !x.storage) continue;
+    const content = (Array.isArray(x.content) ? x.content.map(String).join(',') : typeof x.content === 'string' ? x.content : '').trim();
+    if (content) found.set(String(x.storage), content);
+  }
+  return found;
+}
+
+/** Proxmox Datacenter Manager: the node and storage entries that /resources/list carries for every remote, plus (best effort) the status of each node for its CPU model and the content types of its storages. */
 async function pdmNodes(server, remotes) {
   const jobs = [];
   for (const rr of remotes || []) {
@@ -136,9 +159,12 @@ async function pdmNodes(server, remotes) {
     for (const n of res) if (n && n.node && /node$/i.test(String(n.type || ''))) jobs.push({ remote: rr.remote, n, stor: storages.filter((x) => x.node === n.node) });
   }
   return inChunks(jobs, 4, async ({ remote, n, stor }) => {
-    const st = n.status === 'online' || n.status === undefined
-      ? await pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}/status`, true).catch(() => null) : null;
-    return nodeRow(remote, n, st && typeof st === 'object' ? st : null, stor);
+    const read = n.status === 'online' || n.status === undefined;   // a node that is down is not asked
+    const [st, content] = read ? await Promise.all([
+      pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}/status`, true).catch(() => null),
+      pdmStorageContent(server, remote, n.node).catch(() => new Map())]) : [null, new Map()];
+    const typed = stor.map((x) => (content.has(String(x.storage)) ? { ...x, content: content.get(String(x.storage)) } : x));
+    return nodeRow(remote, n, st && typeof st === 'object' ? st : null, typed);
   });
 }
 

@@ -31,7 +31,8 @@ const SQL = {
       FROM hyperv_vms v JOIN hyperv_servers s ON s.id = v.server_id WHERE ${SEEN} GROUP BY 1, 2`,
     hosts: `SELECT s.id AS server_id, '' AS host_key, COALESCE(i.host_name, s.host) AS name, NULL::text AS cluster, NULL::text AS state, i.cpu_pct AS cpu_used, (CASE WHEN i.cpu_pct IS NULL THEN NULL ELSE 100 END) AS cpu_total,
         i.mem_mb_total AS mem_total, i.mem_mb_used AS mem_used, i.disk_gb_total, i.disk_gb_used, i.model, i.manufacturer AS vendor, i.uptime_s
-      FROM hyperv_servers s LEFT JOIN hyperv_host_info i ON i.server_id = s.id`,
+      FROM hyperv_servers s LEFT JOIN hyperv_host_info i ON i.server_id = s.id
+      WHERE i.server_id IS NOT NULL OR s.last_discovery_at IS NOT NULL`,
   },
 };
 
@@ -69,7 +70,8 @@ async function build(type, scheduleSettings) {
       const dl = disksOf(type, s.id, h);
       for (const d of dl) disks.set(d.key, d);
       const used = dl.reduce((a, d) => a + d.used, 0); const total = dl.reduce((a, d) => a + d.total, 0);
-      const c = { key: h.host_key, name: h.name, cluster: h.cluster || null, state: h.state || null, vms: 0, on: 0, off: 0, other: 0, model: h.model || null, vendor: h.vendor || null, uptime_s: num(h.uptime_s),
+      const down = type === 'proxmox' && !!h.state && String(h.state).toLowerCase() !== 'online';   // a node that is not online has no uptime (rows stored before that was left empty hold 0)
+      const c = { key: h.host_key, name: h.name, cluster: h.cluster || null, state: h.state || null, vms: 0, on: 0, off: 0, other: 0, model: h.model || null, vendor: h.vendor || null, uptime_s: down ? null : num(h.uptime_s),
         cpu: num(h.cpu_total) > 0 && num(h.cpu_used) !== null ? { used: num(h.cpu_used), total: num(h.cpu_total) } : null,
         mem: num(h.mem_total) > 0 && num(h.mem_used) !== null ? { used: num(h.mem_used), total: num(h.mem_total) } : null, disk: total > 0 ? { used, total } : null };
       if (!byKey.has(c.key)) byKey.set(c.key, c);
@@ -81,7 +83,8 @@ async function build(type, scheduleSettings) {
       let c = byKey.get(k);
       if (!c) {
         const bare = k === '' || k === '\u0001';
-        c = { key: k, name: bare ? '(unknown host)' : k.replace('\u0001', ' / ').replace(/ \/ $/, ''), cluster: null, state: null, vms: 0, on: 0, off: 0, other: 0, model: null, vendor: null, uptime_s: null, cpu: null, mem: null, disk: null, unplaced: bare };
+        const at = k.indexOf('\u0001');   // Proxmox: remote + \u0001 + node; the remote may be empty (a Proxmox VE cluster), then the host is just the node
+        c = { key: k, name: bare ? '(unknown host)' : at < 0 ? k : [k.slice(0, at), k.slice(at + 1)].filter(Boolean).join(' / '), cluster: null, state: null, vms: 0, on: 0, off: 0, other: 0, model: null, vendor: null, uptime_s: null, cpu: null, mem: null, disk: null, unplaced: bare };
         byKey.set(k, c); children.push(c);
       }
       c.vms += v.vms; c.on += v.n_on; c.off += v.n_off; c.other += v.vms - v.n_on - v.n_off;

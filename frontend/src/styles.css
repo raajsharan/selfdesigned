@@ -414,6 +414,12 @@ body { -webkit-font-smoothing: antialiased; }
 .topo-pill.grey { background: rgba(140, 140, 140, .18); color: var(--muted); }
 :root[data-theme='dark'] .topo-pill.green { color: #6ccf3e; }
 .topo-inner { margin: 2px 0 2px 36px; }
+/* A count chip in a host row: no margin of the generic chip, and a box of its own that counts as 20px, the line of a plain 0 (the chip itself is 24px, so 2px of it hang into the cell padding), so every host row keeps one height. */
+.topo-inner .chip { display: flex; width: fit-content; margin: -2px 0; }
+/* The name and the usage widgets of a host row are blocks too, not inline boxes: an inline box sits on the text baseline and lifts its row by a pixel over a row of dashes. */
+.topo-inner .topo-server, .topo-inner .topo-usage { display: flex; }
+/* Ant Design drops the bottom border of the last row of a nested table, which made that row 1px shorter than the others: keep the border's room, invisible. */
+.topo-inner .ant-table-tbody > tr:last-child > td { border-bottom: 1px solid transparent !important; }
 .topo-inner .ant-table { background: transparent; }
 
 /* ---- Report Builder (pages/ReportBuilder) ---- */

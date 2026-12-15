@@ -47,6 +47,7 @@ const Uptime = ({ s }) => (s === null || s === undefined ? <Dash /> : <span clas
 export default function TopologyTab({ type, data }) {
   const W = WORDS[type]; const servers = data.servers || [];
   const [q, setQ] = useState(''); const [open, setOpen] = useState(() => (servers.length <= 3 ? servers.map((s) => s.id) : []));
+  const [shut, setShut] = useState([]);   // servers the user closed while the current search text stands; the search does not open them again
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase();
     return !t ? servers : servers.filter((s) => [s.name, s.host, s.username, s.model].some((x) => String(x || '').toLowerCase().includes(t)) || s.host_list.some((c) => String(c.name).toLowerCase().includes(t)));
@@ -56,6 +57,13 @@ export default function TopologyTab({ type, data }) {
     const t = q.trim().toLowerCase();
     return t ? rows.filter((s) => s.host_list.some((c) => String(c.name).toLowerCase().includes(t))).map((s) => s.id) : [];
   }, [rows, q]);
+  const expanded = [...new Set([...open, ...hit])].filter((k) => !shut.includes(k));
+  // A new search (not just a stray space) forgets what was closed, so it opens its own hits again.
+  const search = (e) => { const v = e.target.value; if (v.trim().toLowerCase() !== q.trim().toLowerCase()) setShut([]); setQ(v); };
+  const toggle = (isOpen, s) => {
+    setOpen((o) => (isOpen ? [...new Set([...o, s.id])] : o.filter((k) => k !== s.id)));
+    setShut((c) => (isOpen ? c.filter((k) => k !== s.id) : [...new Set([...c, s.id])]));
+  };
   const totals = useMemo(() => ({ hosts: servers.reduce((a, s) => a + s.hosts, 0), vms: servers.reduce((a, s) => a + s.vms, 0) }), [servers]);
   const sched = data.schedule || {};
 
@@ -93,20 +101,22 @@ export default function TopologyTab({ type, data }) {
     { title: 'RAM', dataIndex: 'mem_pct', sorter: cmp('mem_pct'), render: (v) => <Usage pct={v} icon={ICON.ram} label="RAM" /> },
     { title: 'Disk', dataIndex: 'disk_pct', sorter: cmp('disk_pct'), render: (v) => <Usage pct={v} icon={ICON.disk} label="Disk" /> },
     { title: 'Uptime', dataIndex: 'uptime_s', sorter: cmp('uptime_s'), render: (v) => <Uptime s={v} /> },
-    { title: 'Schedule', key: 'schedule', render: () => (sched.enabled && sched.interval_minutes ? <Pill tone="blue">Every {sched.interval_minutes} min</Pill> : <Tooltip title="Automatic discovery is off: run it with the Run discovery button, or turn it on under Servers."><span><Pill tone="grey">Manual</Pill></span></Tooltip>) },
+    { title: 'Schedule', key: 'schedule', render: (_, s) => (s.enabled === false ? <Tooltip title="This server is switched off, so automatic discovery skips it. Switch it on under Servers."><span><Pill tone="grey">Not scheduled</Pill></span></Tooltip>
+      : sched.enabled && sched.interval_minutes ? <Pill tone="blue">Every {sched.interval_minutes} min</Pill> : <Tooltip title="Automatic discovery is off: run it with the Run discovery button, or turn it on under Servers."><span><Pill tone="grey">Manual</Pill></span></Tooltip>) },
   ];
 
   if (!servers.length) return <Empty description="No discovery servers yet. They are added from Virtual Env. Records, or on the Servers tab." />;
   return (
     <div className="topo">
       <div className="toolbar">
-        <Input.Search allowClear placeholder="Search server, address, user, host or model" style={{ width: 320 }} onChange={(e) => setQ(e.target.value)} />
-        <Button onClick={() => setOpen(rows.filter((s) => s.host_list.length).map((s) => s.id))}>Expand all</Button><Button onClick={() => setOpen([])}>Collapse all</Button>
+        <Input.Search allowClear placeholder="Search server, address, user, host or model" style={{ width: 320 }} onChange={search} />
+        <Button onClick={() => { setOpen(rows.filter((s) => s.host_list.length).map((s) => s.id)); setShut([]); }}>Expand all</Button>
+        <Button onClick={() => { setOpen([]); setShut(rows.map((s) => s.id)); }}>Collapse all</Button>
         <div className="grow" />
         <span className="topo-dash" style={{ fontSize: 12 }}>{q ? `${rows.length} of ${servers.length}` : servers.length} server{servers.length === 1 ? '' : 's'} · {totals.hosts} {totals.hosts === 1 ? 'host' : 'hosts'} · {totals.vms} VMs</span>
       </div>
       <Table rowKey="id" size="small" dataSource={rows} columns={cols} pagination={pager(20, rows.length)} scroll={{ x: 'max-content' }} locale={{ emptyText: 'No server matches the search' }}
-        expandable={{ expandedRowKeys: hit.length ? [...new Set([...open, ...hit])] : open, onExpandedRowsChange: (keys) => setOpen([...keys]), rowExpandable: (s) => s.host_list.length > 0,
+        expandable={{ expandedRowKeys: expanded, onExpand: toggle, rowExpandable: (s) => s.host_list.length > 0,
           expandedRowRender: (s) => <Table className="topo-inner" rowKey={(_, i) => i} size="small" dataSource={s.host_list} columns={hostCols} pagination={pager(25, s.host_list.length)} scroll={{ x: 'max-content' }} /> }} />
     </div>
   );

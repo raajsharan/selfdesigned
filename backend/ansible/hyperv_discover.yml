@@ -20,13 +20,26 @@
               $cs = Get-CimInstance -ClassName Win32_ComputerSystem
               $os = Get-CimInstance -ClassName Win32_OperatingSystem
               $load = @(Get-CimInstance -ClassName Win32_Processor | ForEach-Object { $_.LoadPercentage } | Where-Object { $_ -ne $null })
+              # Win32_Processor shows only the management OS of a Hyper-V host, so the real CPU load is the hypervisor's own logical-processor counter ("% Total Run Time" of the
+              # _Total instance, 0 to 100), read through WMI so that it does not depend on the language of Windows. A formatted WMI class may answer 0 on its first read and covers only a tiny
+              # interval when read back to back: it is read once to start it and again a moment later (a second time only when that gave nothing usable; about 2 s, at most about 3 s). A 0 is a real 0 (an idle host).
+              # No such class (not a Hyper-V host, no rights) or no sensible value (nothing, or over 100): Win32_Processor is used, and null when it has nothing either.
+              $hvcpu = $null
+              try {
+                $null = Get-CimInstance -ClassName Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor -Filter "Name='_Total'"
+                for ($i = 0; $i -lt 2 -and $null -eq $hvcpu; $i++) {
+                  Start-Sleep -Milliseconds 800
+                  $lp = @(Get-CimInstance -ClassName Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor -Filter "Name='_Total'") | Select-Object -First 1
+                  if ($lp -and $null -ne $lp.PercentTotalRunTime -and $lp.PercentTotalRunTime -le 100) { $hvcpu = [double]$lp.PercentTotalRunTime }
+                }
+              } catch { }
               $ld = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3')
               $dtot = ($ld | Measure-Object -Property Size -Sum).Sum
               $dfree = ($ld | Measure-Object -Property FreeSpace -Sum).Sum
               $out.hw = [ordered]@{
                 manufacturer = [string]$cs.Manufacturer; model = [string]$cs.Model
                 uptime_s = [int][math]::Max(0, ((Get-Date) - $os.LastBootUpTime).TotalSeconds)
-                cpu_pct = $(if ($load.Count) { [math]::Round(($load | Measure-Object -Average).Average, 1) } else { $null })
+                cpu_pct = $(if ($null -ne $hvcpu) { [math]::Round($hvcpu, 1) } elseif ($load.Count) { [math]::Round(($load | Measure-Object -Average).Average, 1) } else { $null })
                 mem_total_mb = [int]($os.TotalVisibleMemorySize / 1024); mem_used_mb = [int](($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024)
                 disk_total_gb = $(if ($dtot) { [math]::Round($dtot / 1GB, 1) } else { $null }); disk_used_gb = $(if ($dtot) { [math]::Round(($dtot - $dfree) / 1GB, 1) } else { $null })
               }
