@@ -11,6 +11,8 @@ const PageHost = lazy(() => import('./pages/PageHost'));
 const PagesAdmin = lazy(() => import('./pages/Admin/PagesAdmin'));
 const HostnamePattern = lazy(() => import('./pages/Admin/HostnamePattern'));
 const MacMapping = lazy(() => import('./pages/Admin/MacMapping'));
+const ImportRecords = lazy(() => import('./pages/Admin/ImportRecords'));
+const AssetTransfer = lazy(() => import('./pages/Admin/AssetTransfer'));
 const FieldLibrary = lazy(() => import('./pages/Admin/FieldLibrary'));
 const PageDesigner = lazy(() => import('./pages/Admin/PageDesigner'));
 const Decommissioned = lazy(() => import('./pages/Decommissioned/Decommissioned'));
@@ -56,7 +58,7 @@ const ROUTES = {
   vmware: <VMwareDiscovery />, 'esxi-utilization': <EsxiUtilization />, proxmox: <ProxmoxDiscovery />, hyperv: <HypervDiscovery />, tenable: <TenableReport />, 'nessus-status': <NessusStatus />,
   'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />, 'report-builder': <ReportBuilder />,
   'data-health': <DataHealth />, reconcile: <Reconcile />, 'admin-users': <Users />, 'admin-roles': <Roles />,
-  'admin-user-page-control': <UserPageControl />, 'admin-pages': <PagesAdmin />, 'admin-field-library': <FieldLibrary />, 'admin-mac-mapping': <MacMapping />, 'admin-hostname-pattern': <HostnamePattern />, 'admin-dropdowns': <Dropdowns />,
+  'admin-user-page-control': <UserPageControl />, 'admin-pages': <PagesAdmin />, 'admin-field-library': <FieldLibrary />, 'admin-mac-mapping': <MacMapping />, 'admin-import-records': <ImportRecords />, 'admin-asset-transfer': <AssetTransfer />, 'admin-hostname-pattern': <HostnamePattern />, 'admin-dropdowns': <Dropdowns />,
   'admin-tag-ranges': <TagRanges />, 'admin-server-models': <ServerModels />, 'admin-add-fields': <AddFields />, 'admin-compliance': <ComplianceConfig />,
   'admin-migration-config': <MigrationConfig />, 'admin-teams': <TeamsNotifications />, 'admin-backup': <Backup />,
   'admin-audit': <AuditLogs />, 'admin-branding': <Branding />, 'admin-nav-order': <Navigate to="/" replace />,

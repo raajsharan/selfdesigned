@@ -14,7 +14,10 @@
     "test:security": "node --test --test-concurrency=1 test/security.test.js",
     "test:ec": "node --test --test-concurrency=1 test/endpoint-central.test.js",
     "test:reports": "node --test --test-concurrency=1 test/report-sources.test.js",
-    "test:reports:e2e": "node --test --test-concurrency=1 test/report-builder.test.js"
+    "test:reports:e2e": "node --test --test-concurrency=1 test/report-builder.test.js",
+    "test:record-import": "node --test --test-concurrency=1 test/record-import.test.js",
+    "test:asset-transfer": "node --test --test-concurrency=1 test/asset-transfer.test.js",
+    "test:weekly-pivot": "node --test --test-concurrency=1 test/weekly-pivot.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

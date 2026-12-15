@@ -77,6 +77,33 @@ After adding a source, check its SQL against a **throw-away database**: select e
 * A bad value in a designed page (a number that is text, the date 2024-02-30) becomes empty, never an error.
 * A user needs the source's page (`access`) to use it; one they cannot open is left out of the list and answers 403. Exports are audited (counts only, never values), the CSV and Excel files neutralise spreadsheet formulas, and a report runs in a transaction with a 30 s statement timeout.
 
+### Import Records (Administration)
+
+**Administration > Import Records** (`admin-import-records`) fills in the missing items of an existing records page from an Excel or CSV file, matched by **IP address**. Choose the target list (every records page you may open is shown, read live, so a page designed later appears by itself; the last choice is remembered), attach an `.xlsx` or `.csv` (up to 10 MB and 5000 rows; an old `.xls` cannot be read and must be saved as `.xlsx` first) and press **Verify Data**. The file headings are mapped to the page's fields automatically (case, spaces, punctuation and common names such as IP, Host Name, OS or Dept are ignored); any mapping can be changed or a column skipped.
+
+* **Verify writes nothing.** Each row is **New** (the IP is on no active record), **Update** (the IP is on this page: only its empty fields are filled; a stored value or password is never overwritten, and with the checkbox ticked the fields that differ are listed), **Up to date**, **Elsewhere** (the IP is on another page: use Asset Transfer) or **Invalid**, with the reason.
+* Tick rows and press **Import Selected**, or **Import to <list>** for every New and Update row. Every row is checked again when you import, one that fails is skipped without stopping the others, one audit entry (counts and file name, never values) is written, and a CSV of the skipped rows can be downloaded. Passwords in the file are encrypted like any other password and never shown.
+* Importing needs write permission and the page key; a read-only user sees the page but cannot attach or verify. Test: `npm run test:record-import` (see Tests).
+
+### Asset Transfer (Administration)
+
+**Administration > Asset Transfer** (`admin-asset-transfer`) moves records from one Records page to another, keeping every detail. Choose **From** and **To** (listed live; the same page cannot be both; the arrow swaps them), search by name, hostname, IP, tag or any text value, optionally filter by Location, tick records (or "Select all N matching", at most 1,000 per transfer) and press **Transfer**.
+
+* **A transfer is a move, not a copy:** the same record keeps its id, creation data, history and Migration & Discovery link. Every value and password travels as stored (passwords stay encrypted and are never shown, so no password-viewing right is needed).
+* **Fields are matched** by role, then key, then label; a value is converted only when that loses nothing. A value with no field on the target stays in the record under its original key (not shown on the target page); one that came from a field with a role (OS, Location ...) finds the field of the same role again on a later page, so moving the records back, also by way of other pages, restores them.
+* **The preview writes nothing.** It lists how many records will move and which are blocked and why (a required field left empty, a unique value already used, an asset tag outside its department range, a value that cannot be converted), the mapping, the fields with no match and warnings (for example a password with no password field on the target, which moves with the record but cannot be viewed there). Blocked records stay where they are.
+* Each move shows as "Transferred from X to Y" on the record's Activity tab, with its earlier history copied across (marked `carried_over`, so they can also appear in Administration > Audit Logs), and as one summary entry in the audit log. A hypervisor host moved to a page that does not recognise it has its discovery switched off (the preview warns first); nessus and ManageEngine agent status rows follow the record.
+* API under `/api/asset-transfer`. Needs write permission and the page key. Test: `npm run test:asset-transfer`.
+
+### Weekly Report: Pivot Table tab
+
+The Weekly Report page has two tabs. **Report** is the existing weekly report, with one live card under it for every saved table that has "Show on Report page" ticked. **Pivot Table** counts the records of any records pages by one or two fields, with filters:
+
+* **Rows**, **Columns** (optional), the swap button, **Count** or **% of all**, **Include decommissioned**, **Reset**, and CSV / Excel export. Leave **Inventory** empty for every records page you may open, or choose some; a page created later is included by itself.
+* **+ Add filter** adds a field with its values (counts shown): the values of one filter are OR-ed, the filters are AND-ed. A date field groups by month by default, with Day / Week / Month / Quarter / Year to choose. **Percentage = [columns] divided by [columns]** adds a % column.
+* A pivot shows at most 500 rows and 30 columns; the totals still count every record, and the exported file adds an **All other rows** row / **All other columns** column so it still adds up. A field that is long text on any chosen page is not offered.
+* **Saved tables** are shared with everyone who has the Weekly Report page. Anyone with the page can run and export; saving needs write permission, and only the creator or an admin may change or delete one. They live in `weekly_pivot_tables` (created at start-up); a database dump includes it, the CSV backup does not. Test: `npm run test:weekly-pivot`.
+
 ## Stack
 
 React 18 + Vite + Ant Design 5 · Node.js 20+ + Express 4 · PostgreSQL 14+ · ExcelJS · node-ssh · AES-256-GCM via Node `crypto` · bcrypt · JWT (HS256)
@@ -127,6 +154,8 @@ BASE_URL=http://localhost:4000 TEST_EMAIL=you@example.com TEST_PASSWORD='...' np
 `e2e/designer.mjs` is a browser test (Playwright) that designs pages by clicking and dragging: fields, form layout, table layout, saving, adding records, and building an "All records" view. It needs a **fresh** database; see the header of the file.
 
 The Report Builder has two suites. `npm run test:reports` (`test/report-sources.test.js`) needs no database: it fails when a page key is added to `PAGES` without a report source or a `NOT_REPORTABLE` reason, and checks the column whitelist. `npm run test:reports:e2e` (`test/report-builder.test.js`) is end-to-end: roles and users, designed pages (a password field, bad dates, formula-looking text), discovery / Tenable / Nessus / migration / decommission rows, every filter operator, every visualization and aggregate against an independent computation, injection attempts, scope counts, paging and the CSV / Excel exports. Start the server on a **throw-away database** (and raise `RATE_LIMIT_STRICT`: exports are rate limited), then `BASE_URL=http://localhost:4000 TEST_EMAIL=you@example.com TEST_PASSWORD='...' TEST_DB_NAME=inv_reports_test npm run test:reports:e2e`. `TEST_DB_NAME` must be that database (it must start with `inv_` or `test`); without it only the API part runs, and the suite plants rows in the database it names.
+
+Import Records, Asset Transfer and the Weekly Report pivot each have an end-to-end suite (`npm run test:record-import`, `npm run test:asset-transfer`, `npm run test:weekly-pivot`). They create pages, users and records through the API, so run them only against a server on a **throw-away database**: `BASE_URL=http://localhost:<port> TEST_EMAIL=<superadmin> TEST_PASSWORD=<pw> TEST_DB_NAME=inv_<throwaway> npm run test:asset-transfer`. Each skips itself unless all four variables are set, and refuses a database name that does not start with `inv_` or `test`.
 
 ## Roles
 

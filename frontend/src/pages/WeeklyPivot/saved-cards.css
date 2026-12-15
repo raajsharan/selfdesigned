@@ -1,0 +1,8 @@
+/* Weekly Report > Report tab: the cards of the saved pivot tables. Loaded with the Report tab (the Pivot Table tab is a lazy chunk with its own CSS). Only the app's CSS variables. */
+.wp-cards { display: flex; flex-direction: column; gap: 16px; margin-top: 16px; }
+.wp-card.card { padding: 14px 16px; min-width: 0; }
+.wp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.wp-card-title { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }
+.wp-card-title b { font-size: 14px; overflow-wrap: anywhere; }
+.wp-card-meta { font-size: 12px; color: var(--muted); }
+.wp-card-actions { display: flex; align-items: center; gap: 6px; }

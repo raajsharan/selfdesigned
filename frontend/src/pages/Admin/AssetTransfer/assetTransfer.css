@@ -1,0 +1,58 @@
+/* Administration > Asset Transfer. Colours come from the CSS variables of styles.css and the Ant Design tokens, so the light and the dark theme both work. */
+.xfer-card { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .05); }
+.xfer-card::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, var(--ant-color-primary, #1f6f78), #52c41a); }
+.xfer-head { display: flex; align-items: center; gap: 8px; padding: 16px 16px 12px; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 600; color: var(--text); }
+.xfer-head h1 { font-size: 14px; font-weight: 600; margin: 0; color: inherit; }
+.xfer-head .anticon { font-size: 15px; color: var(--text-2); }
+.xfer-hint { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+.xfer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 10px; padding: 14px 16px 10px; }
+.xfer-lbl { color: var(--muted); font-size: 14px; }
+.xfer-pick { flex: 1 1 170px; min-width: 150px; max-width: 250px; }
+.xfer-search { flex: 1 1 190px; min-width: 170px; max-width: 270px; }
+.xfer-loc { flex: 1 1 150px; min-width: 130px; max-width: 200px; }
+.xfer-arrow { color: var(--text-2); }
+.xfer-opt { display: flex; justify-content: space-between; gap: 12px; }
+.xfer-opt small { color: var(--muted); }
+.xfer-note { padding: 0 16px 8px; }
+.xfer-sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 2px 16px 10px; font-size: 13px; color: var(--text-2); min-height: 40px; }
+.xfer-sel-bar .xfer-go { margin-left: auto; }
+.xfer-sel-bar b { color: var(--text); }
+.xfer-body { padding: 0 16px 16px; }
+.xfer-body .ant-table-thead > tr > th { font-weight: 600; }
+.xfer-body .ant-table-wrapper .ant-table-thead > tr > th, .xfer-body .ant-table-wrapper .ant-table-thead > tr > td { white-space: nowrap; }
+.xfer-body .xfer-dash { color: var(--faint); }
+.xfer-empty { padding: 32px 0; }
+.xfer-err { margin: 0 16px 10px; }
+
+/* the confirm dialog */
+.xfer-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 4px 0 12px; }
+.xfer-stat { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; background: var(--surface-2); }
+.xfer-stat b { display: block; font-size: 20px; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--text); }
+.xfer-stat span { font-size: 12px; color: var(--muted); }
+.xfer-stat.good b { color: #2f7d32; } .xfer-stat.bad b { color: #cf1322; }
+:root[data-theme='dark'] .xfer-stat.good b { color: #6ccf3e; } :root[data-theme='dark'] .xfer-stat.bad b { color: #ff7875; }
+.xfer-sec { margin: 14px 0 0; }
+.xfer-sec h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+.xfer-sec p { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.xfer-scroll { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.xfer-scroll .ant-table-wrapper .ant-table { background: transparent; }
+.xfer-tags { display: flex; flex-wrap: wrap; gap: 4px 0; }
+.xfer-list { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
+.xfer-list li { margin: 2px 0; }
+.xfer-list .xfer-n { color: var(--muted); }
+.xfer-why { color: var(--muted); font-size: 12px; }
+.xfer-result { text-align: center; padding: 4px 0 8px; }
+.xfer-result .anticon { font-size: 40px; }
+.xfer-result h3 { margin: 8px 0 2px; font-size: 18px; color: var(--text); }
+.xfer-result p { margin: 0; color: var(--muted); }
+.xfer-busy { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 36px 0; color: var(--muted); }
+@media (max-width: 640px) { .xfer-stats { gap: 6px; } .xfer-stat { padding: 6px 8px; } .xfer-stat b { font-size: 18px; } .xfer-pick, .xfer-search, .xfer-loc { flex-basis: 100%; max-width: none; } .xfer-hint { display: none; } .xfer-sel-bar .xfer-go { margin-left: 0; } }
+
+/* the app's table selection colour is a dark grey-green: a light tint of the accent reads better in both themes (Import Records does the same) */
+.xfer-body .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected > .ant-table-cell { background: var(--surface-2); }
+@supports (background: color-mix(in srgb, red 10%, white)) {
+  .xfer-body .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected > .ant-table-cell { background: color-mix(in srgb, var(--ant-color-primary, #1f6f78) 9%, var(--surface)); }
+  .xfer-body .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected:hover > .ant-table-cell { background: color-mix(in srgb, var(--ant-color-primary, #1f6f78) 14%, var(--surface)); }
+}
+/* the warnings sit in an alert that already has an icon: no list bullet next to it */
+.xfer-sec .ant-alert .xfer-list { list-style: none; padding-left: 0 !important; }

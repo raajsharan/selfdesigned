@@ -1,0 +1,94 @@
+/* Administration > Import Records (pages/Admin/ImportRecords.jsx). Colours come from the shared CSS variables, so light and dark themes both work. */
+.ir-page { --ir-accent: #1f6f78;
+  --ir-new: #389e0d; --ir-update: #1677ff; --ir-uptodate: #8c8c8c; --ir-elsewhere: #d46b08; --ir-invalid: #cf1322; min-width: 0; padding-top: 12px; }
+:root[data-theme='dark'] .ir-page { --ir-new: #6ccf3e; --ir-update: #69b1ff; --ir-uptodate: #a3b2b6; --ir-elsewhere: #ffa940; --ir-invalid: #ff7875; }
+
+.ir-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.ir-head { display: flex; align-items: center; gap: 10px; padding: 14px 24px; border-bottom: 1px solid var(--border); }
+.ir-head h1 { margin: 0; font-size: 17px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.ir-head-ico { font-size: 18px; color: #2f9e44; }
+:root[data-theme='dark'] .ir-head-ico { color: #6ccf3e; }
+.ir-body { padding: 20px 28px 28px; min-width: 0; }
+.ir-sub { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+.ir-muted { color: var(--muted); font-size: 12px; }
+.ir-gap { margin-bottom: 12px; }
+.ir-grow { flex: 1; }
+.ir-bad { color: var(--ir-invalid); }
+
+.ir-controls { display: flex; flex-wrap: wrap; gap: 14px 36px; align-items: flex-start; margin-bottom: 14px; }
+.ir-ctl { min-width: 0; max-width: 100%; }
+.ir-lbl { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.ir-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ir-chip { padding: 4px 14px; min-height: 32px; border: 1px solid var(--border-2); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left; transition: border-color .15s, color .15s, background .15s; }
+.ir-chip:hover:not(:disabled) { border-color: var(--ir-accent); color: var(--ir-accent); }
+.ir-chip.on { background: var(--surface-2); border-color: var(--ir-accent); color: var(--ir-accent); font-weight: 500; }
+@supports (background: color-mix(in srgb, red 10%, white)) {
+  .ir-chip.on { background: color-mix(in srgb, var(--ir-accent) 14%, var(--surface)); border-color: color-mix(in srgb, var(--ir-accent) 35%, var(--surface)); }
+  :root[data-theme='dark'] .ir-chip.on { color: color-mix(in srgb, var(--ir-accent) 40%, #fff); }
+}
+.ir-chip:focus-visible, .ir-sum-tile:focus-visible { outline: 2px solid var(--ir-accent); outline-offset: 2px; }
+.ir-chip:disabled { cursor: not-allowed; opacity: .6; }
+.ir-chip-warn { color: var(--ir-elsewhere); font-weight: 700; }
+
+.ir-info.ant-alert { margin-bottom: 14px; border-radius: 8px; }
+.ir-check { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 14px; }
+.ir-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.ir-actions .ant-btn { max-width: 100%; }
+.ir-drop.ant-upload-wrapper .ant-upload-drag { background: var(--surface); border: 1px dashed var(--border-2); border-radius: 8px; }
+.ir-drop.ant-upload-wrapper .ant-upload-drag:not(.ant-upload-disabled):hover { border-color: var(--ir-accent); }
+.ir-drop .ant-upload-drag-container { padding: 28px 12px; }
+.ir-drop .ant-upload-text { overflow-wrap: anywhere; }
+.ir-file { color: var(--text); }
+.ir-fileline { margin-top: 4px; }
+
+.ir-after { margin-top: 18px; min-width: 0; }
+.ir-fileinfo { margin-bottom: 10px; overflow-wrap: anywhere; }
+.ir-map { margin: 6px 0 16px; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--surface); min-width: 0; }
+.ir-map-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.ir-select { width: 100%; }
+.ir-map-cols, .ir-map-row { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(90px, 1fr) minmax(200px, 1.6fr) 110px; gap: 4px 14px; align-items: center; }
+.ir-map-cols { padding: 6px 8px; background: var(--surface-2); border-radius: 4px; font-weight: 600; font-size: 13px; color: var(--text); }
+.ir-map-list.scroll { max-height: 330px; overflow-y: auto; }
+.ir-map-row { padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.ir-map-row:last-child { border-bottom: 0; }
+.ir-map-name, .ir-map-sample { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-map-sel { min-width: 0; }
+.ir-name-inline { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ir-sum { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.ir-sum-tile { display: inline-flex; align-items: baseline; gap: 8px; padding: 6px 14px; border: 1px solid var(--border-2); border-top: 3px solid var(--border-2); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; transition: background .15s, border-color .15s; }
+.ir-sum-tile:hover:not(:disabled) { background: var(--surface-2); }
+.ir-sum-tile.on { background: var(--surface-2); border-color: var(--ir-accent); box-shadow: 0 0 0 1px var(--ir-accent); }
+.ir-sum-tile:disabled { cursor: not-allowed; opacity: .7; }
+.ir-sum-n { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ir-sum-l { font-size: 12px; color: var(--muted); }
+.ir-sum-tile.new { border-top-color: var(--ir-new); } .ir-sum-tile.update { border-top-color: var(--ir-update); } .ir-sum-tile.uptodate { border-top-color: var(--ir-uptodate); }
+.ir-sum-tile.elsewhere { border-top-color: var(--ir-elsewhere); } .ir-sum-tile.invalid { border-top-color: var(--ir-invalid); }
+.ir-sum-tile.on.new, .ir-sum-tile.on.update, .ir-sum-tile.on.uptodate, .ir-sum-tile.on.elsewhere, .ir-sum-tile.on.invalid { border-top-width: 3px; }
+.ir-preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+/* the app's table selection colour is a dark grey-green here: a light tint of the accent reads better in both themes */
+.ir-page .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected > .ant-table-cell { background: var(--surface-2); }
+@supports (background: color-mix(in srgb, red 10%, white)) {
+  .ir-page .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected > .ant-table-cell { background: color-mix(in srgb, var(--ir-accent) 9%, var(--surface)); }
+  .ir-page .ant-table-wrapper .ant-table-tbody .ant-table-row.ant-table-row-selected:hover > .ant-table-cell { background: color-mix(in srgb, var(--ir-accent) 14%, var(--surface)); }
+}
+.ir-details { white-space: normal; overflow-wrap: anywhere; }
+.ir-stale { opacity: .45; pointer-events: none; user-select: none; }
+.ir-note { color: var(--ir-elsewhere); font-size: 12px; }
+.ir-diff { font-size: 12px; color: var(--muted); }
+.ir-diff-item { display: inline-block; margin: 0 6px 0 2px; padding: 0 6px; border-radius: 3px; background: var(--surface-2); color: var(--text-2); cursor: default; }
+.ir-result { margin: 16px 0; }
+.ir-skipped { margin-top: 10px; }
+.ir-preview, .ir-skipped { min-width: 0; }
+
+@media (max-width: 768px) {
+  .ir-head { padding: 12px 14px; }
+  .ir-body { padding: 14px 14px 20px; }
+  .ir-controls { gap: 12px; }
+  .ir-actions .ant-btn { flex: 1 1 160px; }
+  .ir-map-cols { display: none; }
+  .ir-map-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name tag' 'sample sample' 'sel sel'; padding: 8px 4px; }
+  .ir-map-name { grid-area: name; font-weight: 600; } .ir-map-tag { grid-area: tag; } .ir-map-sample { grid-area: sample; } .ir-map-sel { grid-area: sel; }
+  .ir-sum-tile { flex: 1 1 110px; justify-content: space-between; }
+}
+@media (prefers-reduced-motion: reduce) { .ir-chip, .ir-sum-tile { transition: none; } }

@@ -308,6 +308,8 @@ const NOT_REPORTABLE = {
   'admin-field-library': 'Reusable field definitions, configuration only.',
   'admin-hostname-pattern': 'Naming rule configuration.',
   'admin-mac-mapping': 'Uploaded MAC to IP mapping files used by discovery; configuration, not inventory data.',
+  'admin-import-records': 'A tool that loads a spreadsheet into a records page; the records themselves are sources.',
+  'admin-asset-transfer': 'A tool that moves records between pages; the records themselves are sources.',
   'admin-dropdowns': 'Choice list configuration.',
   'admin-tag-ranges': 'Asset tag range configuration.',
   'admin-server-models': 'Server model list, configuration only.',

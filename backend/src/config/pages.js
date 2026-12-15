@@ -2,7 +2,7 @@
 const PAGES = [
   'dashboard', 'decommissioned', 'recycle-bin', 'search', 'migration', 'endpoint-central', 'software-status', 'nessus-status',
   'tenable', 'vmware', 'proxmox', 'hyperv', 'esxi-utilization', 'weekly-report', 'report-builder', 'data-health', 'reconcile',
-  'admin-users', 'admin-roles', 'admin-user-page-control', 'admin-pages', 'admin-field-library', 'admin-hostname-pattern', 'admin-mac-mapping', 'admin-dropdowns',
+  'admin-users', 'admin-roles', 'admin-user-page-control', 'admin-pages', 'admin-field-library', 'admin-hostname-pattern', 'admin-mac-mapping', 'admin-import-records', 'admin-asset-transfer', 'admin-dropdowns',
   'admin-tag-ranges', 'admin-server-models', 'admin-add-fields', 'admin-compliance', 'admin-teams', 'admin-migration-config', 'admin-endpoint-central',
   'admin-backup', 'admin-audit', 'admin-branding', 'admin-nav-order',
 ];

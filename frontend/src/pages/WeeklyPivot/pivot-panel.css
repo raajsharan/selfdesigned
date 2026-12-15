@@ -1,0 +1,56 @@
+/* Weekly Report > Pivot Table: the "Pivot" card and the result area around the table. Only the app's CSS variables, so the light and the dark theme both work. */
+.wp-page { --wp-accent: var(--ant-color-primary, #1f6f78); min-width: 0; }
+.wp-panel.card { padding: 0; margin-bottom: 16px; min-width: 0; }
+.wp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.wp-title { margin: 0; font-size: 14px; font-weight: 600; }
+.wp-head-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.wp-body { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
+.wp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.wp-lbl { font-size: 13px; color: var(--text-2); white-space: nowrap; }
+.wp-lbl-quiet { color: var(--muted); }
+.wp-sel { flex: 0 1 210px; min-width: 150px; }
+.wp-sel-s { flex: 0 0 110px; }
+.wp-sel-inv { flex: 1 1 320px; min-width: 200px; max-width: 560px; }
+.wp-sel-wide { flex: 0 1 270px; min-width: 190px; }
+.wp-name { flex: 0 1 230px; min-width: 150px; }
+.wp-sel-pct { flex: 1 1 250px; min-width: 190px; max-width: 380px; }
+.wp-div { color: var(--muted); font-size: 15px; }
+.wp-hint { color: var(--muted); font-size: 12px; }
+.wp-muted { color: var(--muted); font-size: 12px; }
+.wp-err { color: var(--ant-color-error, #cf1322); font-size: 12px; }
+.wp-fopt { display: inline-flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+.wp-fopt-t { font-size: 11px; color: var(--muted); }
+/* filters */
+.wp-filters { display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 3px solid var(--border-2); }
+.wp-filter { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wp-filter-field { flex: 0 0 150px; max-width: 150px; font-size: 13px; font-weight: 600; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-filter-values { flex: 1 1 280px; min-width: 0; max-width: 640px; }
+.wp-opt { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.wp-opt-n { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wp-opt-more { padding: 6px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+/* saved tables */
+.wp-chips { gap: 6px 8px; }
+.wp-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 0 4px 0 10px; border: 1px solid var(--border-2); border-radius: 14px; background: var(--surface-2); font-size: 12px; line-height: 24px; }
+.wp-chip.active { border-color: var(--wp-accent); background: color-mix(in srgb, var(--wp-accent) 12%, var(--surface)); }
+.wp-chip.off { opacity: .6; }
+.wp-chip-name { max-width: 260px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-chip-name:hover { color: var(--wp-accent); }
+.wp-chip-ico { margin-left: 4px; color: var(--muted); font-size: 12px; }
+.wp-chip-x { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.wp-chip-x:hover { color: var(--ant-color-error, #cf1322); background: color-mix(in srgb, var(--ant-color-error, #cf1322) 10%, transparent); }
+.wp-chip-name:focus-visible, .wp-chip-x:focus-visible { outline: 2px solid var(--wp-accent); outline-offset: 1px; border-radius: 10px; }
+/* result */
+.wp-result.card { padding: 16px; min-width: 0; margin-bottom: 16px; }
+.wp-bar { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 16px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
+.wp-bar b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.wp-bar .wp-muted { font-size: 12px; }
+.wp-state { padding: 24px 0; }
+@media (max-width: 640px) {
+  .wp-body { padding: 12px; }
+  .wp-head { padding: 10px 12px; }
+  .wp-sel, .wp-sel-wide, .wp-name, .wp-sel-pct, .wp-sel-inv { flex: 1 1 100%; max-width: none; }
+  .wp-filter { flex-wrap: wrap; }
+  .wp-filter-field { flex: 1 1 100%; max-width: none; }
+  .wp-filter-values { flex: 1 1 calc(100% - 40px); }
+  .wp-result.card { padding: 12px; }
+}

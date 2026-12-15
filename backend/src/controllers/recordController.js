@@ -553,3 +553,6 @@ exports.rebuildPromoted = async (page) => {
     }
   });
 };
+
+// The record engine, for the Administration tools that load or move records (Import Records, Asset Transfer). Additive: nothing above changes.
+exports.engine = { pick, finalize, coerce, insertRecord, updateRecord, assertGlobalUnique, assertFieldUnique, importFields, cellText, cellPassword, planImport, norm, normalizeMac, isVisible, sanitize, PASSWORD_MAX };

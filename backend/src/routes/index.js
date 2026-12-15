@@ -46,6 +46,9 @@ api.use('/proxmox', buildDiscoveryRouter('proxmox'));
 api.use('/hyperv', buildDiscoveryRouter('hyperv'));
 api.use('/migration', require('./migrationRoutes'));
 api.use('/report-builder', require('./reportBuilderRoutes'));
+api.use('/record-import', require('./recordImportRoutes'));
+api.use('/asset-transfer', require('./assetTransferRoutes'));
+api.use('/reports/weekly-pivot', require('./weeklyPivotRoutes'));
 
 // ---- lifecycle
 api.get('/decommissioned', auth, requirePageAccess('decommissioned'), h(life.decommissionedList));
