@@ -26,6 +26,7 @@ const NessusStatus = lazy(() => import('./pages/NessusStatus'));
 const EndpointCentral = lazy(() => import('./pages/EndpointCentral'));
 const MEStatus = lazy(() => import('./pages/MEStatus'));
 const WeeklyReport = lazy(() => import('./pages/WeeklyReport'));
+const ReportBuilder = lazy(() => import('./pages/ReportBuilder'));
 const DataHealth = lazy(() => import('./pages/Admin/DataHealth'));
 const Reconcile = lazy(() => import('./pages/Reconcile'));
 const Users = lazy(() => import('./pages/Admin/Users'));
@@ -53,7 +54,7 @@ const ROUTES = {
   dashboard: <Dashboard />,
   decommissioned: <Decommissioned />, 'recycle-bin': <RecycleBin />, search: <GlobalSearch />, migration: <MigrationTracker />,
   vmware: <VMwareDiscovery />, 'esxi-utilization': <EsxiUtilization />, proxmox: <ProxmoxDiscovery />, hyperv: <HypervDiscovery />, tenable: <TenableReport />, 'nessus-status': <NessusStatus />,
-  'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />,
+  'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />, 'report-builder': <ReportBuilder />,
   'data-health': <DataHealth />, reconcile: <Reconcile />, 'admin-users': <Users />, 'admin-roles': <Roles />,
   'admin-user-page-control': <UserPageControl />, 'admin-pages': <PagesAdmin />, 'admin-field-library': <FieldLibrary />, 'admin-mac-mapping': <MacMapping />, 'admin-hostname-pattern': <HostnamePattern />, 'admin-dropdowns': <Dropdowns />,
   'admin-tag-ranges': <TagRanges />, 'admin-server-models': <ServerModels />, 'admin-add-fields': <AddFields />, 'admin-compliance': <ComplianceConfig />,

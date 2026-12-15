@@ -12,7 +12,9 @@
     "dev": "node --watch server.js",
     "test": "node --test --test-concurrency=1 test/smoke.test.js",
     "test:security": "node --test --test-concurrency=1 test/security.test.js",
-    "test:ec": "node --test --test-concurrency=1 test/endpoint-central.test.js"
+    "test:ec": "node --test --test-concurrency=1 test/endpoint-central.test.js",
+    "test:reports": "node --test --test-concurrency=1 test/report-sources.test.js",
+    "test:reports:e2e": "node --test --test-concurrency=1 test/report-builder.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

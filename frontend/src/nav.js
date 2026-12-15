@@ -2,7 +2,7 @@ import {
   DashboardOutlined, LayoutOutlined, StopOutlined, DeleteOutlined, SearchOutlined,
   SwapOutlined, SafetyCertificateOutlined, AppstoreOutlined, ToolOutlined, CloudOutlined, ClusterOutlined, BarChartOutlined,
   HeartOutlined, DiffOutlined, TeamOutlined, UserSwitchOutlined, SettingOutlined, FormOutlined, UnorderedListOutlined, BellOutlined,
-  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined,
+  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined,
 } from '@ant-design/icons';
 
 // key = page key used by the backend for access control.
@@ -28,6 +28,7 @@ export const NAV = [
   ] },
   { group: 'Reports', items: [
     { key: 'weekly-report', label: 'Weekly Report', path: '/weekly-report', icon: BarChartOutlined },
+    { key: 'report-builder', label: 'Report Builder', path: '/report-builder', icon: FundOutlined },
     { key: 'data-health', label: 'Data Health', path: '/data-health', icon: HeartOutlined },
     { key: 'reconcile', label: 'Reconcile', path: '/reconcile', icon: DiffOutlined },
   ] },

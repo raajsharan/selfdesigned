@@ -45,6 +45,7 @@ api.use('/vmware', buildDiscoveryRouter('vmware'));
 api.use('/proxmox', buildDiscoveryRouter('proxmox'));
 api.use('/hyperv', buildDiscoveryRouter('hyperv'));
 api.use('/migration', require('./migrationRoutes'));
+api.use('/report-builder', require('./reportBuilderRoutes'));
 
 // ---- lifecycle
 api.get('/decommissioned', auth, requirePageAccess('decommissioned'), h(life.decommissionedList));

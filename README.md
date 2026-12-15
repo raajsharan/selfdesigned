@@ -54,6 +54,29 @@ Changing a field's meaning later re-maps existing records automatically. Field *
 
 Each page gets a permission key `page:<address>`. Admin, Asset Manager and Viewer roles can open every page (Viewer read-only); custom roles and per-user overrides can allow or block individual pages. A view page only shows rows from source pages the signed-in user may open.
 
+### Report Builder
+
+**Reports > Report Builder** (`/report-builder`) builds a table, bar, pie, doughnut, line or pivot report from one or more **data sources** and exports it to CSV or Excel. The user picks the sources; each one is offered only if the user may open its page (the Report Builder page itself writes nothing, so Viewers have it too).
+
+* **Pages designed in the Page Designer are sources automatically** (`page:<address>`), read from the database on every request: a new page or field shows up at once, a deleted page disappears. Nothing to register.
+* **Built-in pages register one source each** in `backend/src/services/reportBuilder/registry.js` (VMware / Proxmox / Hyper-V VMs, hosts and snapshots, Tenable assets, Nessus and ManageEngine agent status, Migration VMs and hosts, Decommissioned assets).
+* **Rows to include**: a source can say what *current* means (a designed page: not decommissioned; a discovered VM or host: seen in the last discovery run, not a Proxmox template, the rule of the dashboards and the Topology tab; agent status: the record is not decommissioned). The user switches between Current, Former and All; deleted records (Recycle Bin) are never included.
+
+**You add a coded page** (a new key in `PAGES`, `backend/src/config/pages.js`): edit `registry.js` and do one of these, then run `cd backend && npm run test:reports`, which fails with instructions until you have (it needs no database):
+
+1. Add a source to `BUILTIN`: `key`, `label`, `group`, `description`, `access` (the page key), `from`, `where` (`['TRUE']` if none), optional `scope: { current, former }`, `fields` (build each with `text()`, `num()`, `date()`, `dt()` or `bool()`, which cast the SQL to the field's type), `defaultColumns` and `identity` (SQL that is unique per row). Reuse the field keys of the other sources for the same idea (`name`, `hostname`, `ip`, `mac`, `os`, `host`, `power_state`, `server` ...) so sources combine in one report. A source that reads records of other pages (agent status, decommission log) sets `pageGate` so a user only gets rows of pages they may open.
+2. Or add `'<page key>': 'why'` to `NOT_REPORTABLE` (settings, a summary calculated from other sources, a live external API).
+
+After adding a source, check its SQL against a **throw-away database**: select every field `FROM <from> WHERE <where>` with `LIMIT 0`, then again with a few rows.
+
+**Security rules** (`npm run test:reports` checks the column whitelist and the designed-page rules):
+
+* A source is a **whitelist** of columns. Never list a password, token, secret, credential, iDRAC, `asset_snapshot`, raw JSON (`raw`, `custom`, `data`, `secrets`), login or discovery-server address column; the engine never does `SELECT *`.
+* Everything in a source is a constant written in code. Users only ever supply values, and those go to PostgreSQL as `$n` parameters (`ILIKE` patterns escape `% _ \`). A designed page only inlines its integer id and field keys that passed the Page Designer's key check.
+* A designed page's **password** fields (and suggested-hostname fields) are never reportable. So are text fields whose name or label looks like a credential (password, secret, token, API key ...).
+* A bad value in a designed page (a number that is text, the date 2024-02-30) becomes empty, never an error.
+* A user needs the source's page (`access`) to use it; one they cannot open is left out of the list and answers 403. Exports are audited (counts only, never values), the CSV and Excel files neutralise spreadsheet formulas, and a report runs in a transaction with a 30 s statement timeout.
+
 ## Stack
 
 React 18 + Vite + Ant Design 5 · Node.js 20+ + Express 4 · PostgreSQL 14+ · ExcelJS · node-ssh · AES-256-GCM via Node `crypto` · bcrypt · JWT (HS256)
@@ -102,6 +125,8 @@ BASE_URL=http://localhost:4000 TEST_EMAIL=you@example.com TEST_PASSWORD='...' np
 ```
 
 `e2e/designer.mjs` is a browser test (Playwright) that designs pages by clicking and dragging: fields, form layout, table layout, saving, adding records, and building an "All records" view. It needs a **fresh** database; see the header of the file.
+
+The Report Builder has two suites. `npm run test:reports` (`test/report-sources.test.js`) needs no database: it fails when a page key is added to `PAGES` without a report source or a `NOT_REPORTABLE` reason, and checks the column whitelist. `npm run test:reports:e2e` (`test/report-builder.test.js`) is end-to-end: roles and users, designed pages (a password field, bad dates, formula-looking text), discovery / Tenable / Nessus / migration / decommission rows, every filter operator, every visualization and aggregate against an independent computation, injection attempts, scope counts, paging and the CSV / Excel exports. Start the server on a **throw-away database** (and raise `RATE_LIMIT_STRICT`: exports are rate limited), then `BASE_URL=http://localhost:4000 TEST_EMAIL=you@example.com TEST_PASSWORD='...' TEST_DB_NAME=inv_reports_test npm run test:reports:e2e`. `TEST_DB_NAME` must be that database (it must start with `inv_` or `test`); without it only the API part runs, and the suite plants rows in the database it names.
 
 ## Roles
 
