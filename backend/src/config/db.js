@@ -57,6 +57,13 @@ function isTransientDbError(err, depth = 0) {
 }
 
 /**
+ * The pool gave up waiting for a free connection: all of them are busy. The wait already lasted DB_CONNECT_TIMEOUT_MS, so a second try would only queue for as long again
+ * (twice the wait for the same answer). It is still a 503 (isTransientDbError), but it is never repeated here. A connect that merely timed out while opening a new
+ * connection reads 'Connection terminated due to connection timeout' instead and is retried.
+ */
+const isPoolWaitTimeout = (err) => !!err && /timeout exceeded when trying to connect/i.test(String(err.message || ''));
+
+/**
  * True for a statement that only reads: SELECT, SHOW, or WITH without INSERT / UPDATE / DELETE / MERGE. Only such a statement is ever repeated after a connection error;
  * a write could have been applied before the connection broke. Anything this does not recognise counts as a write.
  */
@@ -97,7 +104,7 @@ function createDbHelpers(pool, { retryDelayMs = 150, satLogMs = 30000, rollbackW
   async function query(text, params) {
     try { return await runQuery(text, params); } catch (err) {
       const sql = typeof text === 'string' ? text : text && text.text;
-      if (!isTransientDbError(err) || !isPlainRead(sql)) throw err;
+      if (!isTransientDbError(err) || isPoolWaitTimeout(err) || !isPlainRead(sql)) throw err;
       log.warn(`[db] read failed (${describe(err)}); trying once more`);
       await sleep(retryDelayMs);
       return runQuery(text, params);
@@ -118,7 +125,7 @@ function createDbHelpers(pool, { retryDelayMs = 150, satLogMs = 30000, rollbackW
   async function withTx(fn) {
     let client;
     try { client = await connect(); } catch (err) {
-      if (!isTransientDbError(err)) throw err;
+      if (!isTransientDbError(err) || isPoolWaitTimeout(err)) throw err;
       log.warn(`[db] connect failed (${describe(err)}); trying once more`);   // nothing was sent yet, so trying again cannot repeat a write
       await sleep(retryDelayMs);
       client = await connect();
@@ -151,4 +158,4 @@ pool.on('error', (err) => console.error('[db] idle client error:', err.message))
 pool.on('connect', (client) => client.on('error', () => {}));
 const helpers = createDbHelpers(pool);
 
-module.exports = { pool, query: helpers.query, withTx: helpers.withTx, dbConfig, isTransientDbError, isPlainRead, createDbHelpers };
+module.exports = { pool, query: helpers.query, withTx: helpers.withTx, dbConfig, isTransientDbError, isPoolWaitTimeout, isPlainRead, createDbHelpers };

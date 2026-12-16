@@ -114,6 +114,17 @@ test('query: a second failure is surfaced as it is (no third try)', async () => 
   assert.equal(pool.queryCalls.length, 2);
 });
 
+test('query: the pool giving up on a busy pool is not repeated (it would wait the whole connect timeout again)', async () => {
+  const busy = err('timeout exceeded when trying to connect');
+  const pool = fakePool({ queries: [busy, { rows: [{ n: 1 }] }] });
+  await assert.rejects(helpers(pool).query('SELECT 1'), (x) => x === busy);
+  assert.equal(pool.queryCalls.length, 1);
+  // a connection that merely timed out while being opened is still repeated
+  const pool2 = fakePool({ queries: [err('Connection terminated due to connection timeout'), { rows: [{ n: 2 }] }] });
+  assert.deepEqual((await helpers(pool2).query('SELECT 2')).rows, [{ n: 2 }]);
+  assert.equal(pool2.queryCalls.length, 2);
+});
+
 test('query: a write is never repeated, whatever the error', async () => {
   const writes = ['INSERT INTO t (a) VALUES ($1)', 'UPDATE t SET a = 1', 'DELETE FROM t', 'WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a', 'WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d',
     'INSERT INTO t VALUES (1) RETURNING id', 'CREATE TABLE x (a int)', 'COMMIT', 'DO $$ BEGIN PERFORM 1; END $$', { text: 'UPDATE t SET a = 1' }];
@@ -220,10 +231,15 @@ test('withTx: a connect that fails with a connection error is tried once more; n
   const pool = fakePool({ connects: [err('connect ECONNREFUSED', 'ECONNREFUSED'), c] });
   assert.equal(await helpers(pool).withTx(async () => 'ok'), 'ok');
   assert.equal(pool.connectCalls, 2);
-  const e1 = err('timeout exceeded when trying to connect'); const e2 = err('sorry, too many clients already', '53300');
+  const e1 = err('Connection terminated due to connection timeout'); const e2 = err('sorry, too many clients already', '53300');
   const pool2 = fakePool({ connects: [e1, e2] });
   await assert.rejects(helpers(pool2).withTx(async () => 'never'), (x) => x === e2);
   assert.equal(pool2.connectCalls, 2);
+  // the pool giving up on a busy pool is not repeated: it would only wait the whole DB_CONNECT_TIMEOUT_MS again for the same answer
+  const busy = err('timeout exceeded when trying to connect');
+  const pool4 = fakePool({ connects: [busy, c] });
+  await assert.rejects(helpers(pool4).withTx(async () => 'never'), (x) => x === busy);
+  assert.equal(pool4.connectCalls, 1, 'a pool wait timeout is answered at once');
   const e3 = err('password authentication failed', '28P01');
   const pool3 = fakePool({ connects: [e3, c] });
   await assert.rejects(helpers(pool3).withTx(async () => 'never'), (x) => x === e3);
@@ -335,7 +351,7 @@ function respond(e, { env = 'development', user } = {}) {
 }
 
 test('error handler: a transient database error answers 503 with Retry-After and a retryable body', () => {
-  for (const e of [err('read ECONNRESET', 'ECONNRESET'), err('Connection terminated unexpectedly'), err('timeout exceeded when trying to connect'), err('terminating connection due to administrator command', '57P01'),
+  for (const e of [err('read ECONNRESET', 'ECONNRESET'), err('Connection terminated unexpectedly'), err('Connection terminated due to connection timeout'), err('terminating connection due to administrator command', '57P01'),
     err('sorry, too many clients already', '53300'), err('connect ECONNREFUSED', 'ECONNREFUSED'), err('the database system is starting up', '57P03'), err('x', '08006')]) {
     for (const env of ['production', 'development']) {
       const { res, logged } = respond(e, { env, user: { id: 7 } });
@@ -345,6 +361,19 @@ test('error handler: a transient database error answers 503 with Retry-After and
       assert.equal(logged.length, 1); assert.match(logged[0], /^\[error\] POST \/api\/vmware\/vms\/5\/add-to-inventory\?x=1 user=7 : database connection failed/);
     }
   }
+});
+
+test('error handler: a pool with no free connection answers 503 "busy" with Retry-After 5 (longer than the screens retry by themselves), not the blip wording', () => {
+  for (const env of ['production', 'development']) {
+    const { res, logged } = respond(err('timeout exceeded when trying to connect'), { env, user: { id: 7 } });
+    assert.equal(res.statusCode, 503);
+    assert.deepEqual(res.body, { error: 'The server is busy. Please try again in a moment.', retryable: true });
+    assert.equal(res.headers['retry-after'], '5');
+    assert.equal(logged.length, 1); assert.match(logged[0], /database connection failed/);
+  }
+  assert.equal(db.isPoolWaitTimeout(err('timeout exceeded when trying to connect')), true);
+  assert.equal(db.isPoolWaitTimeout(err('Connection terminated due to connection timeout')), false);
+  assert.equal(db.isPoolWaitTimeout(null), false);
 });
 
 test('error handler: every other 500 gets a short reference, in the body and in the log line, and production leaks no detail', () => {

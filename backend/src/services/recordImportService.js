@@ -326,13 +326,13 @@ async function checkNew(client, page, e) {
   for (const k of Object.keys(data)) if (data[k] === null) delete data[k];
   engine.finalize(page, data, secrets);
   const cols = promote(page, data);
-  await validateTag(cols.department, cols.asset_tag);
+  await validateTag(cols.department, cols.asset_tag, client);   // the transaction's own connection: a second one from the pool could deadlock when every connection is in a transaction
   await engine.assertGlobalUnique(client, null, cols); await engine.assertFieldUnique(client, page, null, data);
   e.cols = cols; e.data = data;
 }
 async function checkUpdate(client, page, e) {
   const cols = promote(page, e.merged);
-  await validateTag(cols.department, cols.asset_tag);
+  await validateTag(cols.department, cols.asset_tag, client);   // the transaction's own connection: a second one from the pool could deadlock when every connection is in a transaction
   await engine.assertGlobalUnique(client, e.existing.id, cols); await engine.assertFieldUnique(client, page, e.existing.id, e.merged);
   e.cols = cols; e.data = e.merged;
 }
