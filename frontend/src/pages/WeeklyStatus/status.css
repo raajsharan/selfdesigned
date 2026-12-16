@@ -1,0 +1,210 @@
+/* Weekly Report > Weekly Status Report (the viewer) and its print layout. Only the app's CSS variables, so the light and the dark theme both follow the page. */
+.ws-root { --ws-accent: var(--ant-color-primary, #1f6f78); --ws-auto: #1d5fc9; --ws-manual: #a35f00; --ws-good: #2f7d32; --ws-warn: #c77700; --ws-bad: #cf1322; --ws-fg: var(--ws-accent); min-width: 0; }
+:root[data-theme='dark'] .ws-root { --ws-auto: #6aa6ff; --ws-manual: #eaa944; --ws-good: #6fcf73; --ws-warn: #f0a43a; --ws-bad: #ff7875; --ws-fg: color-mix(in srgb, var(--ws-accent) 45%, #fff); }
+.ws-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.ws-good { color: var(--ws-good); } .ws-warn { color: var(--ws-warn); } .ws-bad { color: var(--ws-bad); }
+.ws-linkbtn { padding: 0; border: 0; background: none; color: var(--ws-fg); font: inherit; text-decoration: underline; cursor: pointer; }
+.ws-linkbtn:focus-visible, .ws-info:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 2px; border-radius: 3px; }
+
+/* ---- toolbar: what is shown, the week, refresh, print */
+.ws-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
+.ws-note { flex: 1 1 280px; min-width: 0; max-width: 78ch; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.ws-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ws-select { width: 270px; max-width: 100%; }
+.ws-spin { margin-right: 2px; }
+.ws-alert { margin-bottom: 12px; }
+.ws-loading { max-width: 960px; padding: 8px 0 24px; }
+
+/* ---- banner */
+.ws-banner { margin-bottom: 16px; padding: 18px 22px 0; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--ws-accent); border-radius: 8px; }
+.ws-banner-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; padding-bottom: 16px; }
+.ws-banner-id { min-width: 0; flex: 1 1 260px; }
+.ws-eyebrow { margin-bottom: 6px; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
+.ws-title { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.25; color: var(--text); overflow-wrap: anywhere; }
+.ws-banner-meta { text-align: right; font-size: 13px; line-height: 1.5; color: var(--muted); white-space: nowrap; }
+.ws-date { color: var(--text-2); }
+.ws-kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(160px, 22%), 1fr)); margin: 0 -22px; overflow: hidden; border-top: 1px solid var(--border); }
+.ws-kpi { position: relative; min-width: 0; margin: -1px 0 0 -1px; padding: 14px 22px 18px; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+.ws-kpi-v { font-size: 30px; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; color: var(--ws-fg); font-variant-numeric: tabular-nums; }
+.ws-kpi-v small { margin-left: 2px; font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.ws-kpi-l { margin-top: 6px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-2); }
+.ws-kpi-r { margin-top: 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ws-kpi-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--ws-accent) 14%, transparent); }
+.ws-kpi-bar i { display: block; height: 100%; background: var(--ws-accent); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+/* ---- the table of sections: Sl. No | Section | Content */
+.ws-table-card { min-width: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; transition: opacity .15s; }
+.ws-table-card.ws-dim { opacity: .55; }
+.ws-empty-card { padding: 32px 16px; }
+.ws-main { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.ws-main > thead > tr > th { padding: 12px 16px; text-align: left; font-size: 12px; font-weight: 600; color: var(--text-2); background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.ws-main > thead > tr > th:nth-child(1) { width: 72px; text-align: center; }
+.ws-main > thead > tr > th:nth-child(2) { width: 27%; min-width: 180px; }
+.ws-main > tbody > .ws-row > td, .ws-main > tbody > .ws-row > th { padding: 16px; vertical-align: top; text-align: left; font-weight: 400; border-top: 1px solid var(--border); }
+.ws-main > tbody > .ws-row:first-child > td, .ws-main > tbody > .ws-row:first-child > th { border-top: 0; }
+.ws-main > tbody > .ws-row > .ws-no { text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ws-main > tbody > .ws-row > .ws-content { min-width: 0; overflow-wrap: anywhere; }
+.ws-sec-t { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.ws-sec-m { margin-top: 6px; }
+.ws-tag { display: inline-block; padding: 0 6px; font-size: 11px; font-weight: 500; line-height: 18px; border: 1px solid; border-radius: 3px; }
+.ws-tag-auto { color: var(--ws-auto); border-color: color-mix(in srgb, var(--ws-auto) 35%, transparent); background: color-mix(in srgb, var(--ws-auto) 8%, transparent); }
+.ws-tag-manual { color: var(--ws-manual); border-color: color-mix(in srgb, var(--ws-manual) 40%, transparent); background: color-mix(in srgb, var(--ws-manual) 9%, transparent); }
+.ws-sec-i { margin-top: 6px; }
+.ws-info { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.ws-info:hover { color: var(--ws-fg); }
+.ws-defs { max-width: 540px; max-height: min(60vh, 440px); overflow-y: auto; font-size: 12px; }
+.ws-defs ul { margin: 0; padding-left: 16px; }
+.ws-defs li + li { margin-top: 6px; }
+
+/* ---- the text of a section (the small markup) */
+.ws-md { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.ws-md > :first-child { margin-top: 0; } .ws-md > :last-child { margin-bottom: 0; }
+.ws-md p { margin: 0 0 8px; white-space: pre-line; }
+.ws-md ul, .ws-md ol { margin: 0 0 8px; padding-left: 22px; }
+.ws-md li { margin: 2px 0; white-space: pre-line; }
+.ws-md .ws-md-h { margin: 10px 0 4px; font-size: 13px; font-weight: 600; }
+.ws-md a { color: var(--ws-fg); text-decoration: underline; text-underline-offset: 2px; }
+.ws-empty { color: var(--muted); }
+.ws-notes { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-2); color: var(--text-2); }
+.ws-notes:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* ---- figures of the automatic sections */
+.ws-fig-h { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.ws-line { margin: 0 0 6px; font-size: 13px; }
+.ws-faint { color: var(--muted); }
+.ws-bullets { margin: 0 0 12px; padding-left: 22px; font-size: 13px; }
+.ws-bullets li { margin: 2px 0; }
+.ws-sub { margin: 16px 0 6px; font-size: 13px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--border-2); text-underline-offset: 4px; }
+.ws-sub:first-child { margin-top: 0; }
+.ws-muted-line { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.ws-faint-line { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.ws-restricted { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+.ws-pair { display: flex; flex-wrap: wrap; gap: 8px 40px; }
+.ws-pair-l { font-size: 12px; color: var(--muted); }
+.ws-pair-v { font-size: 26px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.ws-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: 13px; }
+.ws-filter-l { color: var(--muted); }
+.ws-filter .ant-checkbox-wrapper { margin: 0; font-size: 13px; }
+
+.ws-scroll { max-width: 100%; margin-bottom: 4px; overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+.ws-scroll.ws-fit { width: fit-content; }
+.ws-scroll:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 2px; }
+.ws-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ws-tbl.ws-narrow { min-width: 240px; }
+.ws-tbl th, .ws-tbl td { padding: 5px 12px; text-align: left; white-space: nowrap; }
+.ws-tbl thead th { padding-top: 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--border-2); }
+.ws-tbl tbody th { font-weight: 500; }
+.ws-tbl tbody tr + tr > * { border-top: 1px solid var(--border); }
+.ws-tbl .ws-n { text-align: right; font-variant-numeric: tabular-nums; }
+.ws-tbl .ws-tot { font-weight: 700; }
+.ws-tbl .ws-no { width: 56px; text-align: left; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ws-tbl tfoot th, .ws-tbl tfoot td { padding-bottom: 7px; font-weight: 700; background: var(--surface-2); border-top: 1px solid var(--border-2); }
+.ws-tbl .ws-subrow > * { font-style: italic; color: var(--muted); }
+.ws-tbl .ws-subrow th { font-weight: 400; }
+.ws-indent { padding-left: 12px; }
+/* the tables by location / department keep their first column in view while the types scroll sideways */
+.ws-tbl.ws-sticky thead th:first-child, .ws-tbl.ws-sticky tbody th, .ws-tbl.ws-sticky tfoot th { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--border); }
+.ws-tbl.ws-sticky thead th:first-child, .ws-tbl.ws-sticky tbody th { background: var(--surface); }
+
+/* ---- migration */
+.ws-proj + .ws-proj { margin-top: 24px; padding-top: 16px; border-top: 1px dashed var(--border-2); }
+.ws-box { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px; }
+.ws-box-main { flex: 1 1 240px; min-width: 0; }
+.ws-box-big { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ws-box-side { text-align: right; }
+.ws-box-rem { font-size: 24px; line-height: 1.2; color: var(--ws-warn); font-variant-numeric: tabular-nums; }
+.ws-bar { height: 6px; margin-top: 8px; overflow: hidden; border-radius: 3px; background: color-mix(in srgb, var(--ws-good) 16%, var(--surface-2)); }
+.ws-bar i { display: block; height: 100%; border-radius: 3px; background: var(--ws-good); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.ws-bar.ws-thin { height: 4px; }
+.ws-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
+.ws-mini { min-width: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.ws-mini-l { font-size: 12px; color: var(--muted); }
+.ws-mini-v { display: flex; align-items: center; gap: 6px; font-size: 22px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.ws-mini-i { display: inline-flex; font-size: 18px; }
+.ws-sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; align-items: start; }
+.ws-src { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; break-inside: avoid; }
+.ws-src-t { margin-bottom: 8px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ws-src-fig { display: flex; justify-content: space-between; gap: 12px; }
+.ws-src-v { font-size: 22px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.ws-src-pct { margin-top: 4px; font-size: 22px; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.ws-src-states { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.ws-src-states li + li { margin-top: 2px; }
+.ws-src-states li.ws-bad { color: var(--ws-bad); }
+
+/* ---- a phone: the banner stacks, the table of sections becomes a list of cards (the tables inside scroll in their own box) */
+@media (max-width: 900px) { .ws-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) {
+  .ws-banner { padding: 14px 14px 0; }
+  .ws-kpis { margin: 0 -14px; }
+  .ws-kpi { padding: 12px 14px 16px; }
+  .ws-title { font-size: 19px; }
+  .ws-box-side { text-align: left; }
+  .ws-banner-meta { text-align: left; }
+  .ws-tools { width: 100%; }
+  .ws-select { flex: 1 1 100%; width: auto; }
+  .ws-main, .ws-main > tbody { display: block; }
+  .ws-main > thead { display: none; }
+  .ws-main > tbody > .ws-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); border-top: 1px solid var(--border); }
+  .ws-main > tbody > .ws-row:first-child { border-top: 0; }
+  .ws-main > tbody > .ws-row > td, .ws-main > tbody > .ws-row > th { border-top: 0 !important; padding: 12px 12px 4px; }
+  .ws-main > tbody > .ws-row > .ws-no { grid-column: 1; grid-row: 1; padding-right: 0; text-align: center; }
+  .ws-main > tbody > .ws-row > .ws-sec { grid-column: 2; grid-row: 1; padding-left: 4px; }
+  .ws-main > tbody > .ws-row > .ws-content { grid-column: 1 / -1; grid-row: 2; padding: 4px 12px 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .ws-table-card { transition: none; } }
+
+/* ---- print / Save as PDF: only the report, on A4 with 12 mm margins. Everything that is not the report (the app shell, the page title and tabs of the host, this toolbar, the check boxes)
+   is hidden, but only while THIS report is what is on the screen: a hidden tab pane (antd marks it ant-tabs-tabpane-hidden) does not count, so printing another page or tab is untouched. */
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)), body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)),
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) #root { height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout-sider,
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout-header,
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .page-head,
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-tabs-nav { display: none !important; }
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout { display: block !important; min-height: 0 !important; background: #fff !important; }
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout-has-sider > .ant-layout { width: auto !important; overflow: visible !important; }   /* antd gives it width: 0 next to the sider */
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout-content, body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .page { padding: 0 !important; background: #fff !important; }
+
+  /* the report always prints in the light colours, whatever theme is on the screen */
+  .ws-root, :root[data-theme='dark'] .ws-root {
+    --surface: #fff; --surface-2: #f1f4f5; --border: #d5dbdd; --border-2: #b9c3c6; --text: #111; --text-2: #222; --muted: #4d5a5d; --faint: #6b7679;
+    --ws-auto: #1d4f9f; --ws-manual: #8a5200; --ws-good: #2f7d32; --ws-warn: #b36200; --ws-bad: #b3121f; --ws-fg: var(--ws-accent);
+    color: #111; font-size: 10px;
+  }
+  .ws-toolbar { display: block; margin: 0 0 6px; }
+  .ws-tools, .ws-noprint, .ws-filter, .ws-info, .ws-alert, .ws-note .ws-linkbtn, .ant-popover { display: none !important; }
+  .ws-note { max-width: none; font-size: 10px; }
+  .ws-banner { break-inside: avoid; margin-bottom: 10px; padding: 12px 14px 0; border-radius: 4px; }
+  .ws-kpis { margin: 0 -14px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ws-title { font-size: 18px; }
+  .ws-kpi { padding: 10px 14px 14px; }
+  .ws-kpi-v { font-size: 22px; }
+  .ws-table-card, .ws-table-card.ws-dim { overflow: visible; border: 0; border-radius: 0; opacity: 1; background: none; }
+  .ws-main { font-size: 10px; }
+  .ws-main > thead { display: table-header-group; }   /* the heading is repeated on every printed page, like the PDF */
+  .ws-main > thead > tr > th { padding: 6px 8px; background: var(--surface-2); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ws-main > thead > tr > th:nth-child(1) { width: 13mm; }
+  .ws-main > thead > tr > th:nth-child(2) { width: 36mm; min-width: 0; }
+  .ws-main > tbody > .ws-row > td, .ws-main > tbody > .ws-row > th { padding: 8px; }
+  .ws-main > tbody > .ws-row { break-inside: auto; }
+  .ws-tag, .ws-tag-auto, .ws-tag-manual { padding: 0; border: 0; background: none; font-size: 9px; }   /* tags are plain text on paper */
+  .ws-tag-auto { color: var(--ws-auto); } .ws-tag-manual { color: var(--ws-manual); }
+  .ws-scroll, .ws-scroll.ws-fit { width: auto; overflow: visible; border-color: var(--border-2); }
+  .ws-scroll.ws-fit { width: fit-content; }
+  .ws-tbl { font-size: 9px; }
+  .ws-tbl th, .ws-tbl td { padding: 3px 4px; white-space: nowrap; }
+  .ws-tbl thead th { font-size: 7.5px; letter-spacing: .03em; white-space: normal; vertical-align: bottom; }
+  .ws-tbl thead th:first-child { white-space: nowrap; }
+  .ws-scroll, .ws-tbl tr, .ws-box, .ws-mini, .ws-src { break-inside: avoid; }   /* a small table is never split over two pages */
+  .ws-tbl thead { display: table-header-group; }
+  .ws-tbl.ws-sticky thead th:first-child, .ws-tbl.ws-sticky tbody th, .ws-tbl.ws-sticky tfoot th { position: static; }
+  .ws-tbl tfoot th, .ws-tbl tfoot td, .ws-tbl thead th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ws-sub, .ws-fig-h { break-after: avoid; }
+  .ws-line, .ws-bullets, .ws-md, .ws-muted-line, .ws-faint-line { font-size: 10px; }
+  .ws-md a { color: inherit; text-decoration: underline; }
+  .ws-pair-v { font-size: 18px; } .ws-box-big { font-size: 15px; } .ws-box-rem { font-size: 18px; } .ws-mini-v, .ws-src-v { font-size: 16px; } .ws-src-pct { font-size: 16px; }
+  .ws-minis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ws-sources { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

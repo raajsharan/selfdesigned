@@ -1,0 +1,120 @@
+/* Weekly Report > Update Weekly Status (the editor). Only the app's CSS variables, so the light and the dark theme both follow the page.
+   The tags and the text styles (.ws-tag, .ws-md) come from status.css: the preview in a card is drawn by the same renderer and the same styles as the report. */
+:root { --wse-dirty: #c77700; --wse-bad: #cf1322; }
+:root[data-theme='dark'] { --wse-dirty: #f0a43a; --wse-bad: #ff7875; }
+.wse-root { --ws-accent: var(--ant-color-primary, #1f6f78); --ws-auto: #1d5fc9; --ws-manual: #a35f00; --ws-fg: var(--ws-accent); min-width: 0; }
+:root[data-theme='dark'] .wse-root { --ws-auto: #6aa6ff; --ws-manual: #eaa944; --ws-fg: color-mix(in srgb, var(--ws-accent) 45%, #fff); }
+
+.wse-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.wse-h { margin: 0; font-size: 14px; font-weight: 600; }
+.wse-faint { color: var(--muted); }
+.wse-count { margin-left: 6px; font-size: 12px; font-weight: 400; }
+.wse-lbl { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.wse-hint { margin-top: 3px; font-size: 12px; color: var(--muted); }
+.wse-err { margin-top: 3px; font-size: 12px; color: var(--wse-bad); }
+.wse-full { width: 100%; }
+.wse-linkbtn { padding: 0; border: 0; background: none; color: var(--ws-fg, var(--ant-color-primary)); font: inherit; text-decoration: underline; cursor: pointer; }
+.wse-linkbtn:focus-visible { outline: 2px solid var(--ws-accent, var(--ant-color-primary)); outline-offset: 2px; border-radius: 3px; }
+.wse-pop { max-width: 320px; font-size: 13px; line-height: 1.5; }
+.wse-alert { margin-bottom: 12px; }
+.wse-loading.card, .wse-empty.card { margin-bottom: 16px; }
+.wse-empty.card { padding: 32px 16px; }
+
+/* ---- this week at a glance */
+.wse-glance.card { margin-bottom: 20px; padding: 14px 16px 16px; }
+.wse-glance-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.wse-facts { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; font-size: 13px; }
+.wse-facts li { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.wse-facts .anticon { flex: none; color: var(--muted); transform: translateY(1px); }
+.wse-unsaved-text { font-weight: 500; color: var(--wse-dirty); }
+.wse-glance-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.wse-glance-actions > .ant-btn-primary { margin-left: auto; }
+
+/* ---- the sections */
+.wse-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.wse-list { display: flex; flex-direction: column; gap: 12px; margin: 0 0 20px; padding: 0; list-style: none; }
+.wse-sec { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--border-2); border-radius: 6px; }
+.wse-sec.wse-dirty { border-left-color: var(--wse-dirty); }
+.wse-sec.wse-conflict { border-color: var(--wse-dirty); }
+.wse-sec-head { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px 0 12px; }
+.wse-num { flex: none; width: 28px; height: 28px; margin-top: 2px; line-height: 26px; text-align: center; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 50%; }
+.wse-title-box { flex: 1 1 0; min-width: 0; }
+.wse-title.ant-input { font-weight: 500; }
+.wse-sec-tools { display: flex; flex: none; align-items: center; gap: 10px; min-height: 32px; }
+.wse-btns { display: inline-flex; gap: 4px; }
+.wse-sec-meta { display: inline-flex; align-items: center; gap: 8px; }
+.wse-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--wse-dirty); }
+.wse-conflict-note.ant-alert { margin: 10px 14px 0 12px; }
+.wse-conflict-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.wse-theirs { margin-top: 6px; }
+.wse-theirs summary { cursor: pointer; width: fit-content; color: var(--ws-fg, var(--ant-color-primary)); }
+.wse-theirs summary:focus-visible { outline: 2px solid var(--ws-accent, var(--ant-color-primary)); outline-offset: 2px; border-radius: 3px; }
+.wse-theirs-title { margin-top: 6px; }
+.wse-theirs pre { max-height: 220px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.wse-body { padding: 10px 14px 0 50px; }
+.wse-auto-note { margin-bottom: 8px; padding: 6px 10px; font-size: 12px; line-height: 1.5; color: var(--text-2); background: color-mix(in srgb, var(--ws-auto) 7%, transparent); border: 1px solid color-mix(in srgb, var(--ws-auto) 25%, transparent); border-radius: 4px; }
+.wse-text-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 4px; }
+.wse-text-bar .wse-lbl { margin: 0; }
+.wse-text-tools { display: inline-flex; align-items: center; gap: 14px; font-size: 12px; }
+.wse-text-tools .wse-linkbtn { text-decoration: none; color: var(--text-2); }
+.wse-text-tools .wse-linkbtn:hover { color: var(--ws-fg, var(--ant-color-primary)); }
+.wse-switch { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); cursor: pointer; }
+.wse-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.wse-edit-in { min-width: 0; }
+.wse-edit-in textarea.ant-input { line-height: 1.55; }
+.wse-preview { align-self: start; min-width: 0; padding: 8px 12px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
+.wse-preview-h { margin-bottom: 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.wse-preview .ws-md ul { list-style-type: disc; }   /* the cards sit in an <ol>: a nested <ul> would get the hollow circles of a sub-list, the report has discs */
+.wse-sec-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 8px 14px 12px 50px; font-size: 12px; }
+.wse-foot-btns { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+@media (min-width: 1000px) { .wse-edit.wse-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+
+/* ---- the formatting help */
+.wse-help { font-size: 12px; line-height: 1.5; }
+.wse-help table { border-collapse: collapse; }
+.wse-help th { padding: 0 14px 4px 0; text-align: left; font-weight: 600; color: var(--muted); }
+.wse-help td { padding: 3px 14px 3px 0; vertical-align: top; }
+.wse-help code { padding: 0 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 3px; white-space: nowrap; }
+.wse-help p { margin: 8px 0 0; color: var(--muted); }
+
+/* ---- the unsaved bar: stays at the bottom of the screen while something is unsaved */
+.wse-bar { position: sticky; bottom: 12px; z-index: 4; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-top: 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--wse-dirty); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .16); }
+.wse-bar-t { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+.wse-bar-btns { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---- saved weeks */
+.wse-weeks-card.card { padding: 14px 16px 12px; }
+.wse-weeks-note { margin: 4px 0 10px; font-size: 12px; }
+.wse-weeks { min-width: 0; }
+.wse-weeks-alert { margin-bottom: 10px; }
+.wse-week { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wse-row-btns { display: inline-flex; gap: 6px; }
+
+/* ---- schedule drawer and add-section modal (drawn outside the page, so no .wse-root above them) */
+.wse-sched { display: flex; flex-direction: column; gap: 14px; }
+.wse-sched-row { display: flex; align-items: center; gap: 10px; }
+.wse-sched-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.wse-sched-sum { padding: 8px 12px; font-size: 13px; font-weight: 500; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
+.wse-sched-tz, .wse-sched-next { margin: -4px 0 0; font-size: 12px; line-height: 1.55; }
+.wse-sched p { margin: 0; font-size: 12px; line-height: 1.55; }
+.wse-drawer-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.wse-add { display: flex; flex-direction: column; gap: 14px; }
+.wse-add-kinds { display: flex; flex-direction: column; gap: 6px; }
+.wse-add-kinds .ant-radio-wrapper { align-items: flex-start; }
+.wse-add-where { margin: 0; font-size: 12px; }
+
+/* ---- a phone: the arrows and the tag go under the title, the text uses the whole width */
+@media (max-width: 640px) {
+  .wse-glance.card, .wse-weeks-card.card { padding-left: 12px; padding-right: 12px; }
+  .wse-glance-actions > .ant-btn { flex: 1 1 calc(50% - 8px); }
+  .wse-glance-actions > .ant-btn-primary { flex-basis: 100%; margin-left: 0; order: -1; }
+  .wse-sec-head { flex-wrap: wrap; padding: 10px 10px 0 10px; }
+  .wse-sec-tools { flex: 1 1 100%; justify-content: space-between; min-height: 0; }
+  .wse-body { padding: 10px 10px 0; }
+  .wse-sec-foot { padding: 8px 10px 10px; }
+  .wse-conflict-note.ant-alert { margin: 10px 10px 0; }
+  .wse-bar { bottom: 8px; padding: 8px 10px; }
+  .wse-bar-btns { flex: 1 1 100%; }
+  .wse-bar-btns > .ant-btn { flex: 1 1 0; }
+  .wse-sched-grid { grid-template-columns: 1fr; }
+}

@@ -1,29 +1,43 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button, Progress, Spin, Table, Tabs, Tag } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api, { download } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import PageHeader, { Stat } from '../components/PageHeader';
 import SavedPivotCards from './WeeklyPivot/SavedPivotCards';
 
 const PivotTab = lazy(() => import('./WeeklyPivot'));   // the Pivot Table tab is not fetched until it is opened
+const StatusTab = lazy(() => import('./WeeklyStatus'));   // so are the two Weekly Status tabs
+const StatusEditorTab = lazy(() => import('./WeeklyStatus/Editor'));
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 export default function WeeklyReport() {
   const [d, setD] = useState(null);
   const [tab, setTab] = useState('report');
   const [tablesVersion, setTablesVersion] = useState(0);   // changes when the Pivot Table tab saved, changed or deleted a table: the cards of the Report tab follow
+  const { canWrite } = useAuth();
+  const [snapshotId, setSnapshotId] = useState(null);   // the saved week the Weekly Status Report tab shows (null = Current (live)); the editor's "View" sets it
+  const [statusKey, setStatusKey] = useState(0);         // a new value makes the Weekly Status Report tab read the report again (see below)
+  const statusStale = useRef(false);                     // true while the editor changed something the report shows and the report has not been read again since
   useEffect(() => { api.get('/reports/weekly').then((r) => setD(r.data)); }, []);
-  const onTab = (k) => { setTab(k); if (k === 'report') setTablesVersion((v) => v + 1); };
+  const showStatus = () => { if (statusStale.current) { statusStale.current = false; setStatusKey((v) => v + 1); } };   // read again only when the tab is really opened, not on every keystroke of the editor
+  const onTab = (k) => { setTab(k); if (k === 'report') setTablesVersion((v) => v + 1); if (k === 'status') showStatus(); };
+  const viewSnapshot = (id) => { setSnapshotId(id); showStatus(); setTab('status'); };
+  const onSnapshotDeleted = (id) => setSnapshotId((cur) => (cur === id ? null : cur));
   return (
     <div className="page">
       <PageHeader title="Weekly Report"
         sub={tab === 'pivot' ? 'Count the records of any inventory by one or two fields, with as many filters as you need. Save a table to share it, and show it on the Report tab.'
+          : tab === 'status' ? 'The weekly status of the team: live figures from the inventory, or a report saved in an earlier week. Print it or save it as a PDF.'
+          : tab === 'edit' ? 'Write the text of the report, add and reorder its sections, set when it is saved every week, and open the saved weeks. The figures of the automatic sections come from the inventory.'
           : d ? `Generated ${dayjs(d.generated_at).format('D MMM YYYY, HH:mm')}. Reporting day: ${DAYS[d.config.report_day]}. “${d.excluded_statuses.join('” and “')}” assets are left out of every total.` : undefined}
         extra={tab === 'report' && d ? <Button icon={<DownloadOutlined />} onClick={() => download('/reports/weekly/csv', 'weekly-report.csv')}>Export CSV</Button> : undefined} />
       <Tabs activeKey={tab} onChange={onTab} items={[
         { key: 'report', label: 'Report', children: d ? <><ReportBody d={d} /><SavedPivotCards version={tablesVersion} /></> : <Spin /> },
         { key: 'pivot', label: 'Pivot Table', children: <Suspense fallback={<Spin />}><PivotTab onTablesChanged={() => setTablesVersion((v) => v + 1)} /></Suspense> },
+        { key: 'status', label: 'Weekly Status Report', children: <Suspense fallback={<Spin />}><StatusTab key={statusKey} snapshotId={snapshotId} onSnapshotChange={setSnapshotId} /></Suspense> },
+        ...(canWrite ? [{ key: 'edit', label: 'Update Weekly Status', children: <Suspense fallback={<Spin />}><StatusEditorTab active={tab === 'edit'} onViewSnapshot={viewSnapshot} onSnapshotDeleted={onSnapshotDeleted} onChanged={() => { statusStale.current = true; }} /></Suspense> }] : []),
       ]} />
     </div>
   );
