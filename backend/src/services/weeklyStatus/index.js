@@ -5,16 +5,24 @@ const db = require('../../config/db');
 const { getSetting, setSetting } = require('../settingsService');
 const { pageKey } = require('../../config/pages');
 const { audit } = require('../auditService');
-const { bad, notFound } = require('../../utils/httpError');
+const { bad, notFound, forbidden } = require('../../utils/httpError');
 const C = require('./constants');
 const schedule = require('./schedule');
 const { collect } = require('./collect');
+const { makeCache, ttlFromEnv } = require('./cache');
 const { buildView, sectionData } = require('./view');
 const { isObj, parseId, whoIs, sanitizeSettings, applySettings, cleanTitle, cleanContent, parsePagesParam } = require('./validate');
 
 const LOCK_SECTIONS = 7340501;    // pg_advisory_xact_lock keys: one writer at a time to the list of sections / to the snapshots
 const LOCK_SNAPSHOTS = 7340502;
 const lock = (client, key) => client.query('SELECT pg_advisory_xact_lock($1)', [key]);
+
+/** An administrator (the same rule as the delete route): the only one who can remove a saved report, so the only one who can replace one. */
+const isAdmin = (user) => !!user && ['superadmin', 'admin'].includes(user.role);
+
+// The raw figures of the live report are the same for everybody, so they are counted once for a few seconds and shared (see cache.js). WEEKLY_STATUS_CACHE_MS=0 turns this off.
+const liveRaw = makeCache({ ttlMs: ttlFromEnv(process.env.WEEKLY_STATUS_CACHE_MS, C.LIVE_CACHE_MS) });
+const clearLiveCache = () => liveRaw.clear();
 
 // ------------------------------------------------------------------------------------------------ settings
 async function getSettings() { return sanitizeSettings(await getSetting(C.SETTINGS_KEY, C.DEFAULT_SETTINGS)); }
@@ -126,14 +134,39 @@ async function seedDefaultSections() {
 const SNAP_META = "id, to_char(week_date, 'YYYY-MM-DD') AS week_date, saved_at, source, saved_by";
 const snapMeta = (r) => ({ id: r.id, week_date: r.week_date, saved_at: r.saved_at, source: r.source, saved_by: r.saved_by });
 
+/**
+ * The saved weeks (newest first), the server's date today (the date "Save snapshot now" is dated with, which is not always the browser's) and the next automatic save:
+ * { at, week_date, enabled, skip }. `skip` says when that save will NOT happen, because it never overwrites and never re-creates: { reason: 'exists', snapshot } when a report dated that
+ * day is already saved (for example by hand earlier that day), { reason: 'deleted' } when the automatic report of that day was deleted; null otherwise.
+ */
 async function listSnapshots(now = new Date()) {
   const s = await getSettings();
-  const next = schedule.nextSlot(now, s.day, s.hour);
+  const next = schedule.nextSlot(now, s.day, s.hour); const nextDate = schedule.localDateString(next);
+  let skip = null;
+  if (s.enabled) {
+    const existing = await snapshotOn(nextDate);
+    if (existing) skip = { reason: 'exists', snapshot: existing };
+    else if ((await deletedSlots()).includes(nextDate)) skip = { reason: 'deleted' };
+  }
   return {
     snapshots: (await db.query(`SELECT ${SNAP_META} FROM weekly_status_snapshots ORDER BY week_date DESC, id DESC`)).rows.map(snapMeta),
-    next: { at: s.enabled ? next.toISOString() : null, week_date: schedule.localDateString(next), enabled: s.enabled },
+    today: schedule.localDateString(now),
+    next: { at: s.enabled ? next.toISOString() : null, week_date: nextDate, enabled: s.enabled, skip },
   };
 }
+// The dates of automatic snapshots that an administrator deleted. The scheduler is stateless (it only asks "is the latest slot recent and is nothing dated that day?"), so without this a
+// deleted automatic report would be saved again at the next check, with today's figures under the old date.
+const DELETED_SLOTS_KEY = 'weekly_status_deleted_slots';
+async function deletedSlots(client = db) {
+  const { rows } = await client.query('SELECT value FROM app_settings WHERE key = $1', [DELETED_SLOTS_KEY]);
+  const dates = rows[0] && rows[0].value && Array.isArray(rows[0].value.dates) ? rows[0].value.dates : [];
+  return dates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+}
+async function rememberDeletedSlot(client, weekDate) {
+  const dates = [weekDate, ...(await deletedSlots(client)).filter((d) => d !== weekDate)].slice(0, 20);   // only the latest slots can still be due, 20 is plenty
+  await client.query(`INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [DELETED_SLOTS_KEY, JSON.stringify({ dates })]);
+}
+
 async function snapshotOn(weekDate, client = db) {
   const { rows } = await client.query(`SELECT ${SNAP_META} FROM weekly_status_snapshots WHERE week_date = $1`, [weekDate]);
   return rows[0] ? snapMeta(rows[0]) : null;
@@ -141,26 +174,34 @@ async function snapshotOn(weekDate, client = db) {
 
 /**
  * Saves the report as it is now, dated `weekDate` (a "YYYY-MM-DD"). Never overwrites a snapshot of another date. One of that date already there: with `replace` (a manual save
- * only) it is replaced, otherwise nothing is saved and { exists: <that snapshot> } comes back. Resolves { snapshot, replaced, size } or { exists }.
+ * only) it is replaced, otherwise nothing is saved and { exists: <that snapshot> } comes back. Replacing deletes a saved report, so, like deleting one, it needs an administrator
+ * (anybody else gets a 403 and nothing is touched). Resolves { snapshot, replaced, replaced_snapshot, size, sections } or { exists }; `replaced_snapshot` is the id, source, saved_at and
+ * saved_by of the report that was replaced (the audit log keeps them).
  * The saved copy holds the title, the team label, a copy of the sections AS THEY ARE NOW and the raw figures: later edits of the sections never change it.
  */
 async function saveSnapshot({ weekDate, source, user = null, replace = false, now = new Date(), loadAgents } = {}) {
   const wantReplace = replace === true && source === 'manual';
+  const mayReplace = wantReplace && isAdmin(user);
   const before = await snapshotOn(weekDate);
   if (before && !wantReplace) return { exists: before };   // checked first: collecting the figures can take a while
+  if (before && !mayReplace) throw forbidden('Only an administrator can replace a saved report');
   const settings = await getSettings();
   const raw = await collect({ now, ...(loadAgents ? { loadAgents } : {}) });
   const sections = (await listSections()).map((s) => ({ key: s.key, title: s.title, kind: s.kind, auto_type: s.auto_type, content: s.content }));
   const payload = { generated_at: raw.generated_at, title: settings.report_title, team_label: settings.team_label, sections, raw };
   return db.withTx(async (client) => {
     await lock(client, LOCK_SNAPSHOTS);
-    let replaced = false;
-    if (wantReplace) replaced = (await client.query('DELETE FROM weekly_status_snapshots WHERE week_date = $1', [weekDate])).rowCount > 0;
+    if (source === 'auto' && (await deletedSlots(client)).includes(weekDate)) return { suppressed: true };   // an administrator deleted this automatic report: it is not made again
+    let replacedSnapshot = null;
+    if (mayReplace) {
+      const gone = (await client.query('DELETE FROM weekly_status_snapshots WHERE week_date = $1 RETURNING id, source, saved_at, saved_by', [weekDate])).rows[0];
+      if (gone) replacedSnapshot = { id: gone.id, source: gone.source, saved_at: gone.saved_at, saved_by: gone.saved_by };
+    }
     const { rows } = await client.query(
       `INSERT INTO weekly_status_snapshots (week_date, source, saved_by, payload) VALUES ($1,$2,$3,$4) ON CONFLICT (week_date) DO NOTHING
        RETURNING ${SNAP_META}, octet_length(payload::text) AS size`, [weekDate, source, source === 'manual' ? whoIs(user) : null, JSON.stringify(payload)]);
     if (!rows[0]) return { exists: await snapshotOn(weekDate, client) };   // somebody else saved the same date a moment ago
-    return { snapshot: snapMeta(rows[0]), replaced, size: rows[0].size, sections: sections.length };
+    return { snapshot: snapMeta(rows[0]), replaced: replacedSnapshot !== null, replaced_snapshot: replacedSnapshot, size: rows[0].size, sections: sections.length };
   });
 }
 
@@ -170,13 +211,18 @@ function saveSnapshotNow(user, { replace = false, now = new Date(), loadAgents }
 }
 
 async function deleteSnapshot(id) {
-  const { rows } = await db.query("DELETE FROM weekly_status_snapshots WHERE id = $1 RETURNING to_char(week_date, 'YYYY-MM-DD') AS week_date, source", [id]);
-  if (!rows[0]) throw notFound('Snapshot not found');
-  return rows[0];
+  return db.withTx(async (client) => {
+    await lock(client, LOCK_SNAPSHOTS);   // the same lock as a save: the scheduler cannot save this date again between the delete and the note below
+    const { rows } = await client.query("DELETE FROM weekly_status_snapshots WHERE id = $1 RETURNING to_char(week_date, 'YYYY-MM-DD') AS week_date, source", [id]);
+    if (!rows[0]) throw notFound('Snapshot not found');
+    if (rows[0].source === 'auto') await rememberDeletedSlot(client, rows[0].week_date);
+    return rows[0];
+  });
 }
 
 // ------------------------------------------------------------------------------------------------ the scheduler
-let lastSkipLogged = null;
+const skipLogged = new Set();   // "<reason>:<date>" of the skipped slots that were already logged (one line each, however often the check runs)
+const logSkipOnce = (log, reason, weekDate, text) => { const k = `${reason}:${weekDate}`; if (skipLogged.has(k)) return; if (skipLogged.size > 50) skipLogged.clear(); skipLogged.add(k); log(text); };
 /**
  * One look at the clock (the scheduler calls it every 30 minutes; tests call it with their own `now`). The slot is the settings' weekday at their hour, in server local time.
  * It saves a snapshot (source "auto", nobody as the author) when it is enabled, the most recent slot at or before `now` is at most 24 hours old and no snapshot is dated that day.
@@ -187,11 +233,18 @@ async function checkAndSave({ now = new Date(), loadAgents, log = console.log } 
   if (!s.enabled) return { saved: false, reason: 'disabled' };
   const due = schedule.dueSlot(now, s.day, s.hour);
   if (!due.due) {
-    if (lastSkipLogged !== due.week_date) { lastSkipLogged = due.week_date; log(`[weekly-status] skipped the slot of ${due.week_date}: it is more than 24 hours old, a snapshot is never backdated`); }
+    logSkipOnce(log, 'old', due.week_date, `[weekly-status] skipped the slot of ${due.week_date}: it is more than 24 hours old, a snapshot is never backdated`);
     return { saved: false, reason: 'slot-too-old', week_date: due.week_date };
   }
   const r = await saveSnapshot({ weekDate: due.week_date, source: 'auto', now, loadAgents });
-  if (r.exists) return { saved: false, reason: 'exists', week_date: due.week_date };
+  if (r.suppressed) {
+    logSkipOnce(log, 'deleted', due.week_date, `[weekly-status] skipped the slot of ${due.week_date}: its automatic report was deleted by an administrator, it is not made again`);
+    return { saved: false, reason: 'deleted', week_date: due.week_date };
+  }
+  if (r.exists) {
+    if (r.exists.source === 'manual') logSkipOnce(log, 'manual', due.week_date, `[weekly-status] skipped the slot of ${due.week_date}: a report of that day was already saved by hand (snapshot ${r.exists.id}), the automatic save never overwrites a saved report`);
+    return { saved: false, reason: 'exists', week_date: due.week_date };
+  }
   audit(null, 'create', 'weekly_status_snapshot', r.snapshot.id, { week_date: due.week_date, source: 'auto', sections: r.sections, size_bytes: r.size });
   log(`[weekly-status] saved snapshot for ${due.week_date}`);
   return { saved: true, week_date: due.week_date, snapshot: r.snapshot };
@@ -234,7 +287,7 @@ async function report(user, query = {}) {
     Object.assign(base, { mode: 'snapshot', snapshot: snapMeta(row), report_date: row.week_date });
   } else {
     const settings = await getSettings();
-    raw = await collect();
+    raw = await liveRaw.get(() => collect());
     sections = (await listSections()).map((s) => ({ id: s.id, key: s.key, title: s.title, kind: s.kind, auto_type: s.kind === 'auto' ? s.auto_type : null, content: s.content }));
     title = settings.report_title; teamLabel = settings.team_label; generatedAt = raw.generated_at;
   }
@@ -253,5 +306,5 @@ module.exports = {
   getSettings, saveSettings, applySettings, sanitizeSettings,
   listSections, getSection, createSection, updateSection, reorderSections, deleteSection, seedDefaultSections,
   listSnapshots, saveSnapshot, saveSnapshotNow, deleteSnapshot, snapshotOn, report,
-  checkAndSave, startScheduler, parseId, parsePagesParam,
+  checkAndSave, startScheduler, parseId, parsePagesParam, isAdmin, clearLiveCache,
 };

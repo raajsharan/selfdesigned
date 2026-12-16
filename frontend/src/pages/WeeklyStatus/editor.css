@@ -1,6 +1,6 @@
 /* Weekly Report > Update Weekly Status (the editor). Only the app's CSS variables, so the light and the dark theme both follow the page.
    The tags and the text styles (.ws-tag, .ws-md) come from status.css: the preview in a card is drawn by the same renderer and the same styles as the report. */
-:root { --wse-dirty: #c77700; --wse-bad: #cf1322; }
+:root { --wse-dirty: #9a5a00; --wse-bad: #cf1322; }   /* the amber of "unsaved": 5.5:1 on white (the lighter #c77700 was 3.5:1, too little for 13px text) */
 :root[data-theme='dark'] { --wse-dirty: #f0a43a; --wse-bad: #ff7875; }
 .wse-root { --ws-accent: var(--ant-color-primary, #1f6f78); --ws-auto: #1d5fc9; --ws-manual: #a35f00; --ws-fg: var(--ws-accent); min-width: 0; }
 :root[data-theme='dark'] .wse-root { --ws-auto: #6aa6ff; --ws-manual: #eaa944; --ws-fg: color-mix(in srgb, var(--ws-accent) 45%, #fff); }
@@ -44,8 +44,12 @@
 .wse-btns { display: inline-flex; gap: 4px; }
 .wse-sec-meta { display: inline-flex; align-items: center; gap: 8px; }
 .wse-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--wse-dirty); }
-.wse-conflict-note.ant-alert { margin: 10px 14px 0 12px; }
+.wse-conflict-note.ant-alert { margin: 10px 14px 0 12px; flex-wrap: wrap; }   /* the buttons go under the message when the row is too narrow for both (they used to squeeze the text to nothing) */
+.wse-conflict-note .ant-alert-content { flex: 1 1 240px; min-width: 0; }
+.wse-conflict-note .ant-alert-action { margin-inline-start: auto; }
+@media (max-width: 700px) { .wse-conflict-note .ant-alert-action { flex: 0 0 100%; margin: 8px 0 0; } }
 .wse-conflict-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.wse-confirm { display: contents; }   /* the wrapper of a confirmation (Confirm.jsx) takes no space of its own */
 .wse-theirs { margin-top: 6px; }
 .wse-theirs summary { cursor: pointer; width: fit-content; color: var(--ws-fg, var(--ant-color-primary)); }
 .wse-theirs summary:focus-visible { outline: 2px solid var(--ws-accent, var(--ant-color-primary)); outline-offset: 2px; border-radius: 3px; }

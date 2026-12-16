@@ -1,4 +1,5 @@
-import { isEmptyText, parseMarkup, safeUrl } from './helpers';
+import { useMemo } from 'react';
+import { parseMarkup, safeUrl } from './helpers';
 
 // Renders the text of a section (the small markup of helpers.js) as React elements. No HTML is ever injected into the page:
 // every piece of the text is a React text node, and a link exists only when the parser found an http(s) address that safeUrl() accepts.
@@ -26,6 +27,7 @@ function Block({ b }) {
  * `className` is added to the wrapper, so the editor can show a preview that looks the same as the report.
  */
 export default function Markup({ text, empty, className }) {
-  if (isEmptyText(text)) return empty ? <div className={`ws-md ${className || ''}`}><em className="ws-empty">{empty}</em></div> : null;
-  return <div className={`ws-md ${className || ''}`}>{parseMarkup(text).map((b, i) => <Block key={i} b={b} />)}</div>;
+  const blocks = useMemo(() => parseMarkup(text), [text]);   // parsed once for this text (not on every render, and not twice)
+  if (!blocks.length) return empty ? <div className={`ws-md ${className || ''}`}><em className="ws-empty">{empty}</em></div> : null;
+  return <div className={`ws-md ${className || ''}`}>{blocks.map((b, i) => <Block key={i} b={b} />)}</div>;
 }

@@ -43,8 +43,10 @@ const CATCH_UP_MS = 24 * 60 * 60 * 1000;
 /** The scheduler looks 30 seconds after the start and then every 30 minutes. */
 const FIRST_CHECK_MS = 30 * 1000;
 const CHECK_EVERY_MS = 30 * 60 * 1000;
+/** The raw figures of the live report are counted once and shared for this long (milliseconds; WEEKLY_STATUS_CACHE_MS overrides it, 0 = no sharing). */
+const LIVE_CACHE_MS = 10 * 1000;
 
 /** Statuses that are left out of every total (the same two the weekly Report tab leaves out). */
 const EXCLUDED_STATUSES = ['NA', 'Not in Scope'];
 
-module.exports = { AUTO_TYPES, AUTO_TYPE_KEYS, DEFAULT_SECTIONS, LIMITS, SETTINGS_KEY, DEFAULT_SETTINGS, CATCH_UP_MS, FIRST_CHECK_MS, CHECK_EVERY_MS, EXCLUDED_STATUSES };
+module.exports = { AUTO_TYPES, AUTO_TYPE_KEYS, DEFAULT_SECTIONS, LIMITS, SETTINGS_KEY, DEFAULT_SETTINGS, CATCH_UP_MS, FIRST_CHECK_MS, CHECK_EVERY_MS, LIVE_CACHE_MS, EXCLUDED_STATUSES };

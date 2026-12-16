@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
-import { Alert, Button, Input, Popconfirm, Popover, Switch, Tooltip } from 'antd';
+import { Alert, Button, Input, Popover, Switch, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, QuestionCircleOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
+import Confirm from './Confirm';
 import Markup from './Markup';
 import { autoLabel, autoNote, conflictText, contentCount, hasProblem, isDirty, sectionProblems, sectionStamp } from './helpers';
 import './status.css';   // the tags and the text styles of the report: the preview looks exactly like the report
@@ -64,10 +65,10 @@ function SectionCard({ s, index, total, edit, conflict, saving, autoTypes, onEdi
           <span className="wse-btns">
             <Tooltip title="Move up"><Button id={`wse-up-${s.id}`} size="small" icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => onMove(s.id, -1)} aria-label={`Move "${shown}" up`} /></Tooltip>
             <Tooltip title="Move down"><Button id={`wse-down-${s.id}`} size="small" icon={<ArrowDownOutlined />} disabled={index === total - 1} onClick={() => onMove(s.id, 1)} aria-label={`Move "${shown}" down`} /></Tooltip>
-            <Popconfirm title="Delete this section?" placement="bottomRight" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => onDelete(s.id)}
+            <Confirm title="Delete this section?" placement="bottomRight" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => onDelete(s.id)}
               description={<div className="wse-pop">{dirty ? 'Your unsaved changes in it are lost too. ' : ''}It leaves the live report. The weeks already saved keep their own copy.</div>}>
               <Tooltip title="Delete"><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete section "${shown}"`} /></Tooltip>
-            </Popconfirm>
+            </Confirm>
           </span>
         </div>
       </div>
@@ -87,7 +88,7 @@ function SectionCard({ s, index, total, edit, conflict, saving, autoTypes, onEdi
           action={(
             <div className="wse-conflict-btns">
               <Button size="small" onClick={() => onKeepMine(s.id)}>Keep my text</Button>
-              <Popconfirm title="Replace what you typed with their version?" okText="Reload this section" onConfirm={() => onReload(s.id)}><Button size="small" type="primary">Reload this section</Button></Popconfirm>
+              <Confirm title="Replace what you typed with their version?" okText="Reload this section" onConfirm={() => onReload(s.id)}><Button size="small" type="primary">Reload this section</Button></Confirm>
             </div>
           )} />
       )}

@@ -7,6 +7,7 @@ import { AuthProvider } from './context/AuthContext';
 import { BrandingProvider, useBranding } from './context/BrandingContext';
 import { ThemeProvider, useThemeMode } from './context/ThemeContext';
 import './styles.css';
+import './leaveGuard';   // before the router is mounted (see the file): lets a page with unsaved work ask before Back / Forward
 
 // Ant Design's form.validateFields() rejects with { errorFields } when a form is invalid. The form already
 // shows the messages inline, so swallow only that specific rejection instead of logging it as an error.

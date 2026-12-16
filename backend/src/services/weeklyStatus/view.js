@@ -34,8 +34,8 @@ const toSet = (v) => (v instanceof Set ? v : new Set(arr(v)));
 const DEF_SCOPE = 'Assets in scope: records that are not deleted and not decommissioned, whose status is not NA and not Not in Scope.';
 const DEF_APPLICABLE = 'Applicable: assets in scope that an agent can be installed on: Windows and Linux servers. VMware ESXi and Proxmox VE hosts and appliances are not applicable.';
 const FOLLOW_UP_DEFINITIONS = {
-  no_password: 'Do not have password info: assets in scope, on a page that has a password field, with no password saved in any of the page\'s password fields.',
-  missing_host: 'Missing hosted/hypervisor details: Active assets in scope, on a page that has a Host, Hosted On or ESXi Host field (the field the discovery "Add to inventory" dialog fills), where that field is empty. Pages without such a field are not counted.',
+  no_password: 'Do not have password info: assets in scope, on a page that has a password field, with no password saved in any of the page\'s password fields. An asset for which every password field is hidden (a field that is only shown depending on another field) is not counted.',
+  missing_host: 'Missing hosted/hypervisor details: Active assets in scope, on a page that has a Host, Hosted On or ESXi Host field (the field the discovery "Add to inventory" dialog fills), where that field is shown for the asset and is empty. Pages without such a field are not counted.',
   name_conflicts: 'Name conflicts from OS hostname: assets in scope that VMware or Proxmox discovery matched (by MAC address, IP address or name) whose OS host name, as reported by the guest, differs from both the name and the OS hostname of the inventory record. A record counts once.',
 };
 const DEFINITIONS = {

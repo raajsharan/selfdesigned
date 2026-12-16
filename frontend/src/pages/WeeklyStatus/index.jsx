@@ -85,19 +85,23 @@ function SectionTable({ d, filter, dim }) {
 /**
  * Weekly Report > Weekly Status Report. The banner with four figures, the saved weeks in a drop-down, and the table of sections (the figures of the automatic sections are computed
  * by the server for this reader). `snapshotId` (null / undefined = "Current (live)", otherwise the id of a saved week) and `onSnapshotChange(id | null)` let the tab host keep the
- * chosen week while another tab is open; without them the viewer keeps the choice itself.
+ * chosen week while another tab is open; `selectedSlugs` and `onSelectedChange(slugs)` do the same for the chosen inventories (the "Assets:" check boxes), so the choice also survives
+ * the viewer being drawn again from scratch. Without them the viewer keeps the choices itself.
  */
-export default function WeeklyStatusReport({ snapshotId, onSnapshotChange }) {
+export default function WeeklyStatusReport({ snapshotId, onSnapshotChange, selectedSlugs, onSelectedChange }) {
   const { token } = theme.useToken();
   const { canWrite } = useAuth();
   const [ownSnap, setOwnSnap] = useState(null);
   const snap = snapValue(snapshotId !== undefined ? snapshotId : ownSnap);
-  const [selected, setSelected] = useState([]);   // the chosen inventories ("Assets:" check boxes), one choice for the whole report; none = all
+  const [ownSel, setOwnSel] = useState([]);       // the chosen inventories ("Assets:" check boxes), one choice for the whole report; none = all
+  const selected = selectedSlugs !== undefined ? selectedSlugs : ownSel;
+  const selRef = useRef(selected); selRef.current = selected;
+  const setSelected = useCallback((v) => { const next = typeof v === 'function' ? v(selRef.current) : v; selRef.current = next; setOwnSel(next); if (onSelectedChange) onSelectedChange(next); }, [onSelectedChange]);
   const [rep, setRep] = useState({ data: null, key: null, loading: true, error: null, gone: false });
   const [snaps, setSnaps] = useState({ list: [], next: null, loading: true, error: null });
   const [nonce, setNonce] = useState(0);
-  const seq = useRef(0); const lastSel = useRef(''); const rootRef = useRef(null);
   const selKey = selected.join(',');
+  const seq = useRef(0); const lastSel = useRef(selKey); const rootRef = useRef(null);   // (a choice that is already there when the tab opens is asked for at once, no pause)
 
   // ---- the saved weeks (for the drop-down and the "next automatic snapshot" line); read again whenever the drop-down is opened
   const loadSnaps = useCallback((quiet) => {
@@ -138,7 +142,7 @@ export default function WeeklyStatusReport({ snapshotId, onSnapshotChange }) {
     pages, selected: chosen,
     onToggle: (slug, on) => setSelected((s) => toggleSlug(s, slug, on, pages)),
     onClear: () => setSelected([]),
-  }), [pages, chosen]);
+  }), [pages, chosen, setSelected]);
 
   const pickWeek = (v) => { const id = v === 'live' ? null : Number(v); setOwnSnap(id); if (onSnapshotChange) onSnapshotChange(id); };
   const reload = () => { setNonce((n) => n + 1); loadSnaps(true); };

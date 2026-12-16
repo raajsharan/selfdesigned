@@ -5,6 +5,7 @@
 // JWT_SECRET, ENCRYPTION_KEY, SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD, NODE_ENV=development and, for the number of sign-ins, RATE_LIMIT_LOGIN=1000) and give the same name as TEST_DB_NAME.
 // All four variables are needed, otherwise every test is skipped. The database name must start with "inv_" or "test". DB_HOST, DB_PORT, DB_USER and DB_PASSWORD are read from the
 // environment, or from backend/.env (never the database name). The tests that call the scheduler run in this process and use the same database.
+// The server shares the raw figures of the live report for 10 seconds (WEEKLY_STATUS_CACHE_MS, 0 = off); this suite plants its data before the first read, so either way works.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -214,6 +215,7 @@ test('setup: users, roles, three designed pages, records, agent states, discover
   // the weekly save is off while the suite runs (the server's own scheduler looks 30 seconds after the start): the scheduler tests switch it on for their own weekdays
   ok(await WS(S.su, 'PUT', '/settings', { enabled: false, day: 3, hour: 17 }), 200, 'disable the schedule');
   for (const s of (await WS(S.su, 'GET', '/snapshots')).json.snapshots) ok(await WS(S.su, 'DELETE', `/snapshots/${s.id}`), 200, 'clear old snapshots');
+  await Q("DELETE FROM app_settings WHERE key = 'weekly_status_deleted_slots'");   // the clear-out above deleted automatic snapshots: forget those dates
   S.today = new Date();
 });
 
@@ -579,9 +581,15 @@ test('snapshots: save now is dated today; a second save is a 409 until replace i
   assert.equal((await WS(S.writer2, 'POST', '/snapshots', { replace: 'yes' })).status, 400); assert.equal((await WS(S.writer2, 'POST', '/snapshots', { replace: 1 })).status, 400);
   assert.equal((await WS(S.writer2, 'POST', '/snapshots', { replace: null })).status, 400);
   assert.deepEqual(ok(await WS(S.writer, 'GET', '/snapshots'), 200).snapshots, [s], 'still the one');
-  // replace: a new snapshot of today (new id, the new author), the old one gone
-  const rep = ok(await WS(S.writer2, 'POST', '/snapshots', { replace: true }), 201);
-  assert.notEqual(rep.id, s.id); assert.equal(rep.week_date, s.week_date); assert.equal(rep.saved_by, 'WS Writer Two'); assert.equal(rep.source, 'manual');
+  assert.equal(ok(await WS(S.writer, 'GET', '/snapshots'), 200).today, localDate(new Date()), 'the list carries the server\'s date today (the date a save now gets)');
+  // replace removes a saved report, like a delete: only an administrator may. Anybody else gets a 403 and nothing is touched
+  for (const tok of [S.writer, S.writer2, S.viewer, S.lim]) { const no = await WS(tok, 'POST', '/snapshots', { replace: true }); assert.equal(no.status, 403, no.text); }
+  assert.match((await WS(S.writer2, 'POST', '/snapshots', { replace: true })).json.error, /administrator/);
+  assert.deepEqual(ok(await WS(S.writer, 'GET', '/snapshots'), 200).snapshots, [s], 'a refused replace changed nothing');
+  S.replacedId = s.id;
+  // replace by an administrator: a new snapshot of today (new id, the new author), the old one gone
+  const rep = ok(await WS(S.admin, 'POST', '/snapshots', { replace: true }), 201);
+  assert.notEqual(rep.id, s.id); assert.equal(rep.week_date, s.week_date); assert.equal(rep.saved_by, 'WS Admin'); assert.equal(rep.source, 'manual');
   const list = ok(await WS(S.writer, 'GET', '/snapshots'), 200); assert.deepEqual(list.snapshots, [rep]);
   assert.equal((await WS(S.su, 'GET', `/?snapshot=${s.id}`)).status, 404, 'the replaced snapshot is gone');
   S.snap1 = rep;
@@ -740,10 +748,14 @@ test('scheduler: saves once, never twice, skips beyond 24 hours, never backdates
 test('scheduler: a manual save is dated by the clock, never replaces an older week, and a replace never touches other dates', { skip: SKIP }, async (t) => {
   if (!ready(t)) return;
   const before = await Q('SELECT id, week_date::text AS d, saved_at FROM weekly_status_snapshots ORDER BY id');
-  const now = at(2032, 5, 12, 10, 30); const user = { full_name: 'In Process', email: 'p@example.com' };
+  const now = at(2032, 5, 12, 10, 30); const user = { full_name: 'In Process', email: 'p@example.com', role: 'admin' };
   const a = await svc.saveSnapshotNow(user, { now }); assert.equal(a.snapshot.week_date, '2032-05-12'); assert.equal(a.snapshot.source, 'manual'); assert.equal(a.snapshot.saved_by, 'In Process'); assert.equal(a.replaced, false);
   const b = await svc.saveSnapshotNow(user, { now }); assert.equal(b.exists.id, a.snapshot.id, 'a second one the same day: it exists');
+  // somebody who is not an administrator cannot replace it, however it is asked for: 403 and the snapshot is still there
+  for (const u of [{ full_name: 'Writer', role: 'asset_manager' }, { full_name: 'No role' }, null]) await assert.rejects(() => svc.saveSnapshotNow(u, { now, replace: true }), (e) => e.status === 403);
+  assert.equal((await Q("SELECT id FROM weekly_status_snapshots WHERE week_date = '2032-05-12'"))[0].id, a.snapshot.id, 'untouched by the refused replaces');
   const c = await svc.saveSnapshotNow(user, { now, replace: true }); assert.equal(c.replaced, true); assert.notEqual(c.snapshot.id, a.snapshot.id);
+  assert.deepEqual([c.replaced_snapshot.id, c.replaced_snapshot.source, c.replaced_snapshot.saved_by], [a.snapshot.id, 'manual', 'In Process'], 'the report that was replaced is named');
   // the automatic path can never replace anything, even when asked to
   const d = await svc.saveSnapshot({ weekDate: '2032-05-12', source: 'auto', replace: true }); assert.equal(d.exists.id, c.snapshot.id);
   const after = await Q('SELECT id, week_date::text AS d, saved_at FROM weekly_status_snapshots ORDER BY id');
@@ -757,6 +769,106 @@ test('scheduler: the real thing starts, ticks and stops without error', { skip: 
   const h = svc.startScheduler({ firstMs: 20, everyMs: 50 }); await sleep(250); h.stop();   // the schedule is off: every tick returns at once
   await h.tick(); await sleep(60);
   assert.deepEqual(await svc.checkAndSave({ now: new Date(), log: () => {} }), { saved: false, reason: 'disabled' });
+});
+
+// ------------------------------------------------------------------------------------------------ the scheduler never re-creates or overwrites, and says so
+test('scheduler: a deleted automatic report is not made again; a deleted manual one does not stop the automatic one; a manual one saved earlier that day makes the automatic one skip, visibly', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const day = (new Date().getDay() + 3) % 7;
+  ok(await WS(S.writer, 'PUT', '/settings', { enabled: true, day, hour: 17 }), 200);
+  const logs = []; const log = (m) => logs.push(m);
+  try {
+    // 1. the automatic report of a slot is deleted by an administrator: the next checks (within 24 hours) leave it deleted
+    const slot = slotOn(day, 20, 17); const d = localDate(slot);
+    const r1 = await svc.checkAndSave({ now: new Date(slot.getTime() + 10 * 60000), log }); assert.equal(r1.saved, true, JSON.stringify(r1));
+    ok(await WS(S.admin, 'DELETE', `/snapshots/${r1.snapshot.id}`), 200);
+    for (const plus of [20 * 60000, 3 * 3600000, 23 * 3600000]) { const r = await svc.checkAndSave({ now: new Date(slot.getTime() + plus), log }); assert.deepEqual([r.saved, r.reason, r.week_date], [false, 'deleted', d], `+${plus}ms`); }
+    assert.equal((await Q('SELECT 1 FROM weekly_status_snapshots WHERE week_date = $1', [d])).length, 0, 'not made again');
+    assert.equal(logs.filter((l) => l.includes(`skipped the slot of ${d}`) && /deleted/.test(l)).length, 1, 'said once');
+    const l1 = await svc.listSnapshots(new Date(slot.getTime() - 3600000)); assert.equal(l1.next.week_date, d); assert.deepEqual(l1.next.skip, { reason: 'deleted' }, 'the list says the next save is skipped');
+    // the next week is not affected
+    const slotB = slotOn(day, 21, 17); const rB = await svc.checkAndSave({ now: new Date(slotB.getTime() + 60000), log }); assert.equal(rB.saved, true, 'the next week is saved as usual');
+    await svc.deleteSnapshot(rB.snapshot.id);
+    // 2. a manual report saved earlier on the slot day takes the date: the automatic one is skipped (never overwrites) and both the list and the log say so
+    const slot2 = slotOn(day, 22, 17); const d2 = localDate(slot2);
+    const m = await svc.saveSnapshotNow({ full_name: 'In Process', role: 'admin' }, { now: new Date(slot2.getTime() - 5 * 3600000) }); assert.equal(m.snapshot.week_date, d2);
+    const l2 = await svc.listSnapshots(new Date(slot2.getTime() - 3600000));
+    assert.equal(l2.next.week_date, d2); assert.deepEqual([l2.next.skip.reason, l2.next.skip.snapshot.id, l2.next.skip.snapshot.source], ['exists', m.snapshot.id, 'manual']);
+    const r2 = await svc.checkAndSave({ now: new Date(slot2.getTime() + 5 * 60000), log }); assert.deepEqual([r2.saved, r2.reason], [false, 'exists']);
+    await svc.checkAndSave({ now: new Date(slot2.getTime() + 35 * 60000), log });
+    assert.equal(logs.filter((l) => l.includes(`skipped the slot of ${d2}`) && /saved by hand/.test(l)).length, 1, 'said once');
+    assert.equal((await Q('SELECT id FROM weekly_status_snapshots WHERE week_date = $1', [d2]))[0].id, m.snapshot.id, 'the manual report is untouched');
+    // 3. an automatic report is no "skip" in the list once it is made, and deleting the MANUAL report lets the automatic one happen
+    ok(await WS(S.admin, 'DELETE', `/snapshots/${m.snapshot.id}`), 200);
+    const r3 = await svc.checkAndSave({ now: new Date(slot2.getTime() + 40 * 60000), log }); assert.equal(r3.saved, true, 'a deleted manual report does not suppress the automatic one'); assert.equal(r3.snapshot.source, 'auto');
+    await svc.deleteSnapshot(r3.snapshot.id);
+  } finally {
+    ok(await WS(S.writer, 'PUT', '/settings', { enabled: false, day: 3, hour: 17 }), 200);
+    for (const row of await Q("SELECT id FROM weekly_status_snapshots WHERE week_date >= '2031-01-01'")) await svc.deleteSnapshot(row.id).catch(() => {});
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ conditionally shown fields (showIf)
+test('report: a field shown only under a condition is counted only for the records it is shown for (the password and the host follow-ups)', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const slug = `wsv-${run}`;
+  const fields = [
+    { key: 'asset', label: 'Asset', type: 'text', role: 'name' }, { key: 'state', label: 'State', type: 'text', role: 'status' }, { key: 'kind', label: 'Kind', type: 'text' },
+    { key: 'vault', label: 'Password managed in vault', type: 'boolean' },
+    { key: 'root_pw', label: 'Root Password', type: 'password', showIf: { key: 'vault', value: false } },
+    { key: 'hosted_on', label: 'Hosted On', type: 'text', showIf: { key: 'kind', value: 'VM' } },
+  ];
+  const cfg = { fields, form: { sections: [{ id: 's1', title: 'All', columns: 1, items: fields.map((x) => ({ key: x.key })) }] }, table: { columns: [{ key: 'asset' }], filters: [], pageSize: 25, sort: { key: 'asset', order: 'asc' } } };
+  const p = ok(await api('POST', '/pages', { token: S.admin, body: { slug, title: `WS Visible ${run}`, kind: 'records', config: cfg } }), 201);
+  try {
+    const add = (name, status, data, secret) => Q(`INSERT INTO inventory_records (page_id, data, secrets, vm_name, ip_address, server_status, os_type, location) VALUES ($1,$2,$3,$4,$5,$6,'Ubuntu 22.04','Visible-Only')`,
+      [p.id, JSON.stringify({ asset: name, state: status, ...data }), JSON.stringify(secret ? { root_pw: `v1:${SENT}` } : {}), name, `10.77.0.${++add.n}`, status]);
+    add.n = 0;
+    await add('v-phys-vault', 'Active', { kind: 'Physical', vault: true }, false);        // password hidden, host hidden: nothing is missing
+    await add('v-phys-nopw', 'Active', { kind: 'Physical', vault: false }, false);        // password shown and missing: counted
+    await add('v-phys-pw', 'Active', { kind: 'Physical', vault: false }, true);           // password saved: not counted
+    await add('v-vm-nohost', 'Active', { kind: 'VM', vault: true, hosted_on: '' }, false); // host shown and empty: counted; password hidden
+    await add('v-vm-host', 'Active', { kind: 'VM', vault: true, hosted_on: 'esx-9' }, false);
+    await add('v-vm-unset', 'Active', { kind: 'VM' }, false);                             // vault never set: "false" applies, so the password is shown and missing; the host is empty: counted
+    await add('v-vm-off', 'Inactive', { kind: 'VM', vault: true, hosted_on: '' }, false);   // not Active: the host is not counted
+    await add('v-na', 'NA', { kind: 'Physical', vault: false }, false);                   // out of scope
+    // counted in this process (the server may be sharing figures it counted a few seconds ago, before this page existed): the raw figures, then a saved week read through the API
+    const { collect } = require('../src/services/weeklyStatus/collect');
+    const mine = async () => (await collect()).pages.find((x) => x.slug === slug);
+    const pg = await mine();
+    assert.equal(pg.scope_total, 7); assert.deepEqual([pg.follow_ups.password, pg.follow_ups.host], [{ missing: 2 }, { missing: 2 }], JSON.stringify(pg.follow_ups));
+    const saved = await svc.saveSnapshot({ weekDate: '2033-03-03', source: 'manual', user: { full_name: 'In Process', role: 'admin' } });
+    try {
+      const a = dataOf(ok(await WS(S.su, 'GET', `/?snapshot=${saved.snapshot.id}&pages=${slug}`), 200), 'assets-inventory');
+      assert.deepEqual(a.follow_ups.filter((x) => x.key !== 'name_conflicts').map((x) => [x.key, x.count]), [['no_password', 2], ['missing_host', 2]], JSON.stringify(a.follow_ups));
+      assert.ok(!JSON.stringify(a).includes(SENT) && !JSON.stringify(saved).includes('v1:'));
+    } finally { await svc.deleteSnapshot(saved.snapshot.id); }
+    // the condition is met by nobody (everything in the vault, nothing a VM): no password and no host applies to any record, so nothing is missing
+    await Q("UPDATE inventory_records SET data = jsonb_set(jsonb_set(data, '{vault}', 'true'), '{kind}', '\"Physical\"'), secrets = '{}' WHERE page_id = $1", [p.id]);
+    const none = await mine(); assert.deepEqual([none.follow_ups.password, none.follow_ups.host], [{ missing: 0 }, { missing: 0 }]);
+  } finally {
+    await Q('DELETE FROM inventory_records WHERE page_id = $1', [p.id]);
+    ok(await api('DELETE', `/pages/${p.id}?confirm=${slug}`, { token: S.admin }), 200, 'delete the page');
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ the live figures are shared, never per user
+test('report: the raw figures of the live report are shared for a few seconds and still filtered for each reader', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const cacheOn = process.env.WEEKLY_STATUS_CACHE_MS !== '0';
+  // a restricted reader and a full reader, back to back and in the other order: each sees exactly their own pages, whichever of them filled the cache
+  for (const order of [['lim', 'su'], ['su', 'lim'], ['noa', 'lim', 'su']]) {
+    const out = {};
+    for (const who of order) out[who] = ok(await WS(S[who], 'GET', '/'), 200);
+    for (const who of order) {
+      const text = JSON.stringify(out[who]);
+      if (who === 'lim') { assert.deepEqual(out.lim.pages.map((x) => x.slug), [S.slug.A]); for (const leak of ['Bravo-Only', 'Charlie-Only', S.title.B, S.title.C]) assert.ok(!text.includes(leak), `"${leak}" leaked to the restricted reader`); }
+      if (who === 'su') assert.ok(text.includes('Alpha-Only') && text.includes('Bravo-Only'), 'the full reader sees every page');
+    }
+  }
+  // the figures themselves are the same as a count made now (the cache returns the same thing, not something else)
+  const e = expectFor(['A', 'B', 'C']); const live = await reportOf(S.su); assert.equal(dataOf(live, 'assets-inventory').scope_total, e.scope);
+  if (cacheOn) { const x = ok(await WS(S.su, 'GET', '/'), 200); const y = ok(await WS(S.admin, 'GET', '/'), 200); assert.equal(x.generated_at, y.generated_at, 'two readers within the time limit share one count'); }
 });
 
 // ------------------------------------------------------------------------------------------------ the figures from Endpoint Central (injected) and its time limit
@@ -827,6 +939,10 @@ test('audit: every write is audited with ids and sizes; the text of a section is
   const upd = rows.find((r) => r.entity === 'weekly_status_section' && r.action === 'update'); assert.deepEqual(Object.keys(upd.details).sort(), ['changed', 'content_length', 'title_length']); assert.ok(upd.entity_id);
   const cre = rows.find((r) => r.entity === 'weekly_status_section' && r.action === 'create'); assert.deepEqual(Object.keys(cre.details).sort(), ['auto_type', 'content_length', 'kind', 'title_length']);
   const snap = rows.find((r) => r.entity === 'weekly_status_snapshot' && r.action === 'create' && r.details.source === 'manual'); assert.deepEqual(Object.keys(snap.details).sort(), ['replaced', 'sections', 'size_bytes', 'source', 'week_date']); assert.ok(snap.details.size_bytes > 100);
+  const repl = rows.find((r) => r.entity === 'weekly_status_snapshot' && r.action === 'replace');
+  assert.deepEqual(Object.keys(repl.details).sort(), ['replaced', 'replaced_snapshot', 'sections', 'size_bytes', 'source', 'week_date'], 'a replace says what it replaced');
+  assert.deepEqual(Object.keys(repl.details.replaced_snapshot).sort(), ['id', 'saved_at', 'saved_by', 'source']);
+  assert.deepEqual([repl.details.replaced_snapshot.id, repl.details.replaced_snapshot.source, repl.details.replaced_snapshot.saved_by], [S.replacedId, 'manual', 'WS Writer']);
   const auto = rows.find((r) => r.entity === 'weekly_status_snapshot' && r.details.source === 'auto'); assert.ok(auto, 'the automatic save is audited too'); assert.deepEqual(Object.keys(auto.details).sort(), ['sections', 'size_bytes', 'source', 'week_date']);
   const who = await Q("SELECT user_email FROM audit_logs WHERE entity = 'weekly_status_snapshot' AND action = 'delete' LIMIT 1"); assert.ok(who[0].user_email);
 });
@@ -877,6 +993,7 @@ test('cleanup: everything this suite planted is removed and the 15 default secti
   await Q('DELETE FROM vmware_servers WHERE name = $1', [`ws-vc-${run}`]); await Q('DELETE FROM proxmox_servers WHERE name = $1', [`ws-pve-${run}`]);
   await Q('DELETE FROM migration_projects WHERE name = ANY($1)', [[S.migName, `WS Inactive ${run}`]]);
   for (const s of (await WS(S.su, 'GET', '/snapshots')).json.snapshots) ok(await WS(S.su, 'DELETE', `/snapshots/${s.id}`), 200, 'delete snapshot');
+  await Q("DELETE FROM app_settings WHERE key = 'weekly_status_deleted_slots'");   // (deleting automatic snapshots notes their dates)
   await Q('DELETE FROM users WHERE email LIKE $1', [`ws%-${run}@example.com`]);
   for (const id of Object.values(S.roleId)) ok(await api('DELETE', `/roles/${id}`, { token: S.su }), 200, 'delete role');
   assert.equal(await svc.seedDefaultSections(), 15, 'the empty table is filled with the defaults again');

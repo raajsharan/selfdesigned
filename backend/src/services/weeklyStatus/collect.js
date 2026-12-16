@@ -7,8 +7,9 @@
 //   applicable      in scope and an agent can be installed (utils/agentOs.js: Windows and Linux servers; not ESXi / Proxmox VE hosts, not appliances)
 //   nessus installed   applicable with nessus_status.installed and no check_error
 //   ME state        exactly the states of /software-status: Endpoint Central (MAC, then name, then IP) when it is configured and answers within 15 seconds, else our own me_agent_status
-//   no password info   in scope, on a page with a password-type field, none of the page's password fields has a saved (encrypted) value in inventory_records.secrets
-//   missing host    Active and in scope, on a page with a Host / Hosted On / ESXi Host field (the field of the discovery "Add to inventory" dialog), that field empty
+//   no password info   in scope, on a page with a password-type field, none of the page's password fields has a saved (encrypted) value in inventory_records.secrets;
+//                      a record for which every password field is hidden by its showIf (the field does not apply) is not counted
+//   missing host    Active and in scope, on a page with a Host / Hosted On / ESXi Host field (the field of the discovery "Add to inventory" dialog), that field empty and shown for the record (showIf)
 //   name conflict   in scope, matched by VMware / Proxmox discovery (reconcileService.matchVm: MAC, IP, name) and the guest's OS host name (guest_hostname) is neither the record's name nor its OS hostname
 const db = require('../../config/db');
 const { agentOs } = require('../../utils/agentOs');
@@ -97,6 +98,20 @@ async function collectMigration() {
   return { projects };
 }
 
+// ------------------------------------------------------------------------------------------------ conditionally shown fields
+/**
+ * SQL that is true for a record (alias r) the field `f` is shown for: the same rule as recordController.isVisible (the field's showIf looks at another field's saved value).
+ * Adds its own parameters to `params`; a field without showIf is always shown.
+ */
+function visibleSql(f, params) {
+  if (!f.showIf || typeof f.showIf.key !== 'string') return 'TRUE';
+  params.push(f.showIf.key); const k = `$${params.length}::text`;
+  const want = f.showIf.value;
+  if (want === true) return `(r.data -> ${k}) = 'true'::jsonb`;
+  if (want === false) return `COALESCE(r.data -> ${k}, 'null'::jsonb) IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb, '""'::jsonb)`;   // "!value" in isVisible: unset, false, 0, empty
+  params.push(String(want)); return `COALESCE(r.data ->> ${k}, '') = $${params.length}::text`;
+}
+
 // ------------------------------------------------------------------------------------------------ the raw figures
 /**
  * collect({ loadAgents, now }) -> the raw figures (see the top of view.js). `loadAgents` returns the Endpoint Central computers or null (tests pass their own).
@@ -154,20 +169,24 @@ async function collect({ loadAgents = loadEndpointCentralAgents, now = new Date(
     const a = acc.get(r.page_id); if (a) a.decommissioned = r.n;
   }
 
-  // follow-ups: only pages that HAVE the field are counted (the others carry null, so the line is not shown for them)
+  // follow-ups: only pages that HAVE the field are counted (the others carry null, so the line is not shown for them), and only the records the field applies to: a field that is
+  // shown conditionally (showIf) is hidden, and its value dropped, for a record that does not meet the condition, so such a record is no "missing" value
   const inScope = 'r.page_id = $1 AND r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND COALESCE(r.server_status, \'\') <> ALL($2)';
   for (const pg of pages) {
     const a = acc.get(pg.id); const fields = Array.isArray(pg.fields) ? pg.fields : [];
-    const passwords = fields.filter((f) => f && f.type === 'password' && typeof f.key === 'string').map((f) => f.key);
-    if (passwords.length) {
-      const { rows: [x] } = await db.query(`SELECT COUNT(*)::int AS n FROM inventory_records r WHERE ${inScope}
-        AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) k WHERE COALESCE(r.secrets ->> k, '') <> '')`, [pg.id, EXCLUDED_STATUSES, passwords]);
+    const pwFields = fields.filter((f) => f && f.type === 'password' && typeof f.key === 'string');
+    if (pwFields.length) {
+      const params = [pg.id, EXCLUDED_STATUSES, pwFields.map((f) => f.key)];
+      const applies = pwFields.some((f) => !f.showIf) ? 'TRUE' : `(${pwFields.map((f) => visibleSql(f, params)).join(' OR ')})`;   // at least one password field applies to the record
+      const { rows: [x] } = await db.query(`SELECT COUNT(*)::int AS n FROM inventory_records r WHERE ${inScope} AND ${applies}
+        AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) k WHERE COALESCE(r.secrets ->> k, '') <> '')`, params);
       a.follow_ups.password = { missing: x.n };
     }
     const hostField = targetField({ config: { fields } }, hostDef);
     if (hostField) {
+      const params = [pg.id, EXCLUDED_STATUSES, hostField.key];
       const { rows: [x] } = await db.query(`SELECT COUNT(*)::int AS n FROM inventory_records r WHERE ${inScope} AND r.server_status = 'Active'
-        AND COALESCE(btrim(r.data ->> $3), '') = ''`, [pg.id, EXCLUDED_STATUSES, hostField.key]);
+        AND COALESCE(btrim(r.data ->> $3::text), '') = '' AND ${visibleSql(hostField, params)}`, params);
       a.follow_ups.host = { missing: x.n };
     }
   }

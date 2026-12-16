@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Empty, Popconfirm, Skeleton, theme } from 'antd';
+import { Alert, App, Button, Empty, Skeleton, theme } from 'antd';
 import { CheckCircleOutlined, ClockCircleOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SettingOutlined } from '@ant-design/icons';
 import api, { errMsg } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -7,8 +7,10 @@ import SectionCard from './SectionCard';
 import SavedWeeks from './SavedWeeks';
 import ScheduleDrawer from './ScheduleDrawer';
 import AddSectionModal from './AddSectionModal';
+import Confirm from './Confirm';
+import useLeaveGuard from './useLeaveGuard';
 import {
-  API, LIMITS, afterSave, dirtyIds, fmtDay, hasProblem, isDirty, lastSnapshotText, mergeServerList, movedText, moveItem, nextSnapshotText, orderIds, sameIds, saveBody, sectionProblems,
+  API, LIMITS, afterSave, autoLaterToday, dirtyIds, fmtDay, hasProblem, isDirty, lastSnapshotText, mergeServerList, movedText, moveItem, nextSnapshotText, orderIds, sameIds, saveBody, sectionProblems,
   snapshotOfDay, snapshotPrompt, todayYmd, unsavedText,
 } from './helpers';
 import './status.css';
@@ -82,7 +84,7 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
     if (!quiet) setSnaps((s) => ({ ...s, loading: true, error: null }));
     try {
       const r = await api.get(`${API}/snapshots`);
-      setSnaps({ list: Array.isArray(r.data.snapshots) ? r.data.snapshots : [], next: r.data.next || null, loading: false, error: null });
+      setSnaps({ list: Array.isArray(r.data.snapshots) ? r.data.snapshots : [], next: r.data.next || null, today: typeof r.data.today === 'string' ? r.data.today : null, loading: false, error: null });
     } catch (e) { setSnaps((s) => ({ ...s, loading: false, error: errMsg(e) })); }
   }, []);
 
@@ -103,6 +105,16 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, [dirtyCount]);
+
+  // ... and the same question when the person goes to another page of the app (a menu link, Back): the typed text would be lost without a word
+  const askLeave = useCallback((go, stay) => {
+    const n = dirtyIds(listRef.current, editsRef.current).length;
+    modal.confirm({
+      title: 'Leave without saving?', content: `${unsavedText(n)}. What you typed is lost if you leave this page.`, okText: 'Leave and lose it', okButtonProps: { danger: true }, cancelText: 'Stay',
+      autoFocusButton: 'cancel', onOk: go, onCancel: stay,
+    });
+  }, [modal]);
+  useLeaveGuard(dirtyCount > 0, askLeave);
 
   // ------------------------------------------------------------------------------------------------ the sections
   const onEdit = useCallback((id, patch) => setEdits((e) => ({ ...e, [id]: { ...e[id], ...patch } })), []);
@@ -247,12 +259,13 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
     } catch (e) {
       const d = e && e.response && e.response.status === 409 && e.response.data;
       if (d && d.exists) {   // the server's date is the one that counts: it has a snapshot of today already
-        const p = snapshotPrompt({ existing: d.snapshot, dirty: 0 });
-        modal.confirm({ title: p.title, content: p.description, okText: p.okText, onOk: () => saveSnapshot(true) });
+        const p = snapshotPrompt({ existing: d.snapshot, dirty: 0, canReplace: isAdmin });
+        if (p.blocked) modal.info({ title: p.title, content: p.description });   // only an administrator can replace a saved report
+        else modal.confirm({ title: p.title, content: p.description, okText: p.okText, onOk: () => saveSnapshot(true) });
         loadSnaps(true);
       } else message.error(`The snapshot was not saved: ${errMsg(e)}`);
     } finally { setSnapBusy(false); }
-  }, [message, modal, loadSnaps]);
+  }, [message, modal, loadSnaps, isAdmin]);
 
   const deleteSnapshot = async (row) => {
     setDeletingSnap(row.id);
@@ -269,8 +282,9 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
   // ------------------------------------------------------------------------------------------------ the page
   if (!canWrite) return <Alert type="info" showIcon message="Read-only access" description="Only users who can edit can change the weekly status. The report itself is on the Weekly Status Report tab." />;
 
-  const existingToday = snapshotOfDay(snaps.list, todayYmd());
-  const prompt = snapshotPrompt({ existing: existingToday, dirty: dirtyCount });
+  const serverToday = snaps.today || todayYmd();   // the server's date: "Save snapshot now" is dated with it, which is not always the date of this computer
+  const existingToday = snapshotOfDay(snaps.list, serverToday);
+  const prompt = snapshotPrompt({ existing: existingToday, dirty: dirtyCount, canReplace: isAdmin, autoLater: autoLaterToday(snaps.next, serverToday, settings) });
   const last = snaps.list[0] || null;   // newest first
   const nextText = snaps.error && !snaps.next ? 'Next automatic snapshot: unknown, the schedule could not be read' : snaps.loading && !snaps.next ? 'Next automatic snapshot: reading the schedule' : nextSnapshotText(snaps.next, settings);
   const snapButton = (onClick) => <Button icon={<SaveOutlined />} loading={snapBusy} onClick={onClick}>Save snapshot now</Button>;
@@ -296,11 +310,11 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
           <li><EditOutlined aria-hidden="true" /><span className={dirtyCount ? 'wse-unsaved-text' : 'wse-faint'}>{unsavedText(dirtyCount)}</span></li>
         </ul>
         <div className="wse-glance-actions">
-          {prompt ? (
-            <Popconfirm title={prompt.title} description={<div className="wse-pop">{prompt.description}</div>} okText={prompt.okText} placement="bottomLeft" onConfirm={() => saveSnapshot(!!existingToday)}>
+          {prompt && !prompt.blocked ? (
+            <Confirm title={prompt.title} description={<div className="wse-pop">{prompt.description}</div>} okText={prompt.okText} placement="bottomLeft" onConfirm={() => saveSnapshot(!!existingToday)}>
               {snapButton()}
-            </Popconfirm>
-          ) : snapButton(() => saveSnapshot(false))}
+            </Confirm>
+          ) : snapButton(() => (prompt ? modal.info({ title: prompt.title, content: prompt.description }) : saveSnapshot(false)))}
           <Button icon={<SettingOutlined />} onClick={() => setDrawer(true)}>Schedule</Button>
           <Button type="primary" icon={<SaveOutlined />} onClick={saveAll} loading={savingAll} disabled={!dirtyCount}>Save all changes{dirtyCount ? ` (${dirtyCount})` : ''}</Button>
         </div>
@@ -335,7 +349,7 @@ export default function WeeklyStatusEditor({ onViewSnapshot, onSnapshotDeleted, 
         <div className="wse-bar" role="region" aria-label="Unsaved changes">
           <span className="wse-bar-t"><span className="wse-dot" aria-hidden="true" />{unsavedText(dirtyCount)}</span>
           <span className="wse-bar-btns">
-            <Popconfirm title="Discard all unsaved changes?" description="What you typed since the last save is lost." okText="Discard" okButtonProps={{ danger: true }} placement="topRight" onConfirm={discardAll}><Button disabled={savingAll}>Discard all</Button></Popconfirm>
+            <Confirm title="Discard all unsaved changes?" description="What you typed since the last save is lost." okText="Discard" okButtonProps={{ danger: true }} placement="topRight" onConfirm={discardAll}><Button disabled={savingAll}>Discard all</Button></Confirm>
             <Button type="primary" icon={<SaveOutlined />} onClick={saveAll} loading={savingAll}>Save all changes</Button>
           </span>
         </div>

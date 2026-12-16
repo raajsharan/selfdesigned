@@ -8,6 +8,7 @@ const { buildView, sectionData, percent, nestedTable } = require('../src/service
 const { agentIndex, meState, isManaged } = require('../src/services/weeklyStatus/agents');
 const V = require('../src/services/weeklyStatus/validate');
 const C = require('../src/services/weeklyStatus/constants');
+const { makeCache, ttlFromEnv } = require('../src/services/weeklyStatus/cache');
 
 const HOUR = 3600 * 1000;
 const at = (y, m, d, h = 0, min = 0, s = 0, ms = 0) => new Date(y, m - 1, d, h, min, s, ms);   // local time, month 1-12
@@ -467,4 +468,59 @@ test('constants: 15 default sections in the order of the report, every manual on
   assert.deepEqual(C.AUTO_TYPES.map((t) => t.type), ['assets', 'patching', 'nessus', 'migration']);
   for (const t of C.AUTO_TYPES) assert.ok(t.label && t.description);
   assert.equal(C.CATCH_UP_MS, 24 * HOUR); assert.equal(C.FIRST_CHECK_MS, 30000); assert.equal(C.CHECK_EVERY_MS, 30 * 60000);
+});
+
+// ------------------------------------------------------------------------------------------------ the shared live figures
+const tick = () => new Promise((r) => setImmediate(r));
+test('cache: counts once for the time to live, again after it, and clear() forgets', async () => {
+  let t = 1000; let loads = 0;
+  const cache = makeCache({ ttlMs: 10000, now: () => t });
+  const load = async () => ({ n: ++loads });
+  assert.deepEqual(await cache.get(load), { n: 1 });
+  t += 9999; assert.deepEqual(await cache.get(load), { n: 1 }, 'still inside the time to live');
+  t += 1; assert.deepEqual(await cache.get(load), { n: 2 }, 'exactly at the time to live: counted again');
+  cache.clear(); assert.deepEqual(await cache.get(load), { n: 3 });
+  assert.equal(loads, 3);
+});
+
+test('cache: requests that arrive while a count is running share it (10 readers, one count)', async () => {
+  let loads = 0; let release;
+  const gate = new Promise((r) => { release = r; });
+  const cache = makeCache({ ttlMs: 10000, now: () => 0 });
+  const load = async () => { loads += 1; await gate; return { n: loads }; };
+  const all = Promise.all(Array.from({ length: 10 }, () => cache.get(load)));
+  await tick(); release();
+  const got = await all;
+  assert.equal(loads, 1); assert.ok(got.every((v) => v === got[0]), 'the same figures for every reader');
+});
+
+test('cache: a failed count is not kept: every waiting reader gets the error, the next one counts again', async () => {
+  let loads = 0; let fail = true;
+  const cache = makeCache({ ttlMs: 10000, now: () => 0 });
+  const load = async () => { loads += 1; await tick(); if (fail) throw new Error('database down'); return { ok: true }; };
+  const first = await Promise.allSettled([cache.get(load), cache.get(load), cache.get(load)]);
+  assert.ok(first.every((r) => r.status === 'rejected' && /database down/.test(r.reason.message))); assert.equal(loads, 1);
+  fail = false; assert.deepEqual(await cache.get(load), { ok: true }); assert.equal(loads, 2);
+  assert.deepEqual(await cache.get(load), { ok: true }); assert.equal(loads, 2, 'now it is kept');
+  // a loader that throws at once (not a rejected promise) is a failed count too, not a stuck cache
+  const c2 = makeCache({ ttlMs: 10000, now: () => 0 });
+  await assert.rejects(() => c2.get(() => { throw new Error('sync'); }), /sync/);
+  assert.deepEqual(await c2.get(async () => 7), 7);
+});
+
+test('cache: a count that was running when clear() was called does not fill the cache afterwards', async () => {
+  let release; const gate = new Promise((r) => { release = r; });
+  const cache = makeCache({ ttlMs: 10000, now: () => 0 });
+  const slow = cache.get(async () => { await gate; return 'old'; });
+  await tick(); cache.clear(); release();
+  assert.equal(await slow, 'old', 'the reader that asked still gets its answer');
+  assert.equal(await cache.get(async () => 'new'), 'new', 'but it was not kept');
+});
+
+test('cache: a time to live of 0 (or less) turns it off; the environment value is a whole number of milliseconds or the default', async () => {
+  let loads = 0; const load = async () => ++loads;
+  for (const ttlMs of [0, -5, undefined, NaN]) { const c = makeCache({ ttlMs, now: () => 0 }); loads = 0; await c.get(load); await c.get(load); assert.equal(loads, 2, `ttl ${ttlMs}`); }
+  assert.equal(ttlFromEnv(undefined, 10000), 10000); assert.equal(ttlFromEnv('', 10000), 10000); assert.equal(ttlFromEnv('0', 10000), 0); assert.equal(ttlFromEnv('2500', 10000), 2500);
+  for (const bad of ['-1', '1.5', 'abc', '1e3x', 'NaN']) assert.equal(ttlFromEnv(bad, 10000), 10000, bad);
+  assert.equal(C.LIVE_CACHE_MS, 10000);
 });

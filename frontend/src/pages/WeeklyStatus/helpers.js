@@ -73,7 +73,24 @@ export function nextSnapshotText(next, settings) {
   if (!next || !next.enabled) return 'Automatic snapshots are off';
   const day = ymd(next.week_date) ? fmtDay(next.week_date) : '';
   if (!day) return 'Next automatic snapshot: not scheduled';
-  return `Next automatic snapshot: ${day}${settings && Number.isInteger(settings.hour) ? `, ${hourLabel(settings.hour)}` : ''} (server time)`;
+  const base = `Next automatic snapshot: ${day}${settings && Number.isInteger(settings.hour) ? `, ${hourLabel(settings.hour)}` : ''} (server time)`;
+  // the server says when that save will NOT happen: a saved report is never overwritten, and a deleted automatic one is never made again
+  const skip = next.skip;
+  if (skip && skip.reason === 'exists' && skip.snapshot) return `${base}. It will be skipped: the report of that day is already saved (${savedHow(skip.snapshot)}, ${fmtDateTime(skip.snapshot.saved_at)}) and a saved report is never overwritten`;
+  if (skip && skip.reason === 'deleted') return `${base}. It will be skipped: the automatic report of that day was deleted and is not made again`;
+  return base;
+}
+/** "automatically" / "manually by Sam": how a saved week was made. */
+const savedHow = (s) => (s.source === 'auto' ? 'automatically' : `manually${s.saved_by ? ` by ${s.saved_by}` : ''}`);
+/**
+ * Is the automatic snapshot still to come TODAY (the server's date)? Then a save by hand now takes the date and that one is skipped. Resolves the time to show ("17:00 (server time)")
+ * or null when there is nothing to warn about.
+ */
+export function autoLaterToday(next, serverToday, settings, nowMs = Date.now()) {
+  if (!next || !next.enabled || next.skip || !next.at || ymd(next.week_date) !== serverToday) return null;
+  const at = new Date(next.at).getTime();
+  if (Number.isNaN(at) || at <= nowMs) return null;
+  return settings && Number.isInteger(settings.hour) ? `${hourLabel(settings.hour)} (server time)` : 'later today';
 }
 /** "Wed 16 Dec 2026, saved 16 Dec 2026, 17:00 automatically" / "..., manually by Sam". */
 export function lastSnapshotText(s) {
@@ -143,18 +160,23 @@ const BOLD_RE = /\*\*(?=\S)([\s\S]*?\S)\*\*/g;
 export function safeUrl(u) {
   try { const x = new URL(u); return (x.protocol === 'http:' || x.protocol === 'https:') && x.hostname ? x.href : null; } catch { return null; }
 }
-const count = (s, ch) => s.split(ch).length - 1;
-/** A URL found in running text without the punctuation that ends the sentence ("see https://x.com/a." -> "https://x.com/a"). */
+const OPENER = { ')': '(', ']': '[', '}': '{' };
+/**
+ * A URL found in running text without the punctuation that ends the sentence ("see https://x.com/a." -> "https://x.com/a"): trailing . , ; : ! ? are dropped, and so is a closing
+ * bracket that has no opening bracket in the address ("(see https://x.com/a)"), but not one that has ("https://en.wikipedia.org/wiki/A_(b)"). One pass: the brackets are counted
+ * once and the end moves back over the characters that go, so a very long run of closing brackets costs no more than its length.
+ */
 function trimUrl(u) {
-  let s = u;
-  for (;;) {
-    const last = s[s.length - 1];
-    if (last && '.,;:!?'.includes(last)) { s = s.slice(0, -1); continue; }
-    if (last === ')' && count(s, ')') > count(s, '(')) { s = s.slice(0, -1); continue; }
-    if (last === ']' && count(s, ']') > count(s, '[')) { s = s.slice(0, -1); continue; }
-    if (last === '}' && count(s, '}') > count(s, '{')) { s = s.slice(0, -1); continue; }
-    return s;
+  const n = { '(': 0, ')': 0, '[': 0, ']': 0, '{': 0, '}': 0 };
+  for (let i = 0; i < u.length; i += 1) if (u[i] in n) n[u[i]] += 1;
+  let end = u.length;
+  while (end > 0) {
+    const last = u[end - 1];
+    if ('.,;:!?'.includes(last)) { end -= 1; continue; }
+    if (OPENER[last] && n[last] > n[OPENER[last]]) { n[last] -= 1; end -= 1; continue; }
+    break;
   }
+  return u.slice(0, end);
 }
 function splitLinks(text) {
   const out = []; let at = 0; URL_RE.lastIndex = 0;
@@ -333,12 +355,17 @@ export const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x ==
 export const movedText = (title, position, total) => `Moved "${title}" to position ${position} of ${total}`;
 
 /** The question before "Save snapshot now" when something needs saying first (null: save right away). `existing`: the snapshot of today; `dirty`: sections with unsaved changes. */
-export function snapshotPrompt({ existing, dirty }) {
-  if (!existing && !(dirty > 0)) return null;
+export function snapshotPrompt({ existing, dirty, canReplace = true, autoLater = null }) {
+  const had = existing ? `A snapshot dated ${fmtDay(existing.week_date)} already exists (saved ${fmtDateTime(existing.saved_at)}, ${savedHow(existing)}).` : '';
+  // replacing removes a saved report, like deleting it: only an administrator can. Nothing to confirm for anybody else, only to read.
+  if (existing && !canReplace) return { blocked: true, title: 'Today already has a saved report', description: `${had} Only an administrator can replace a saved report.`, okText: 'OK' };
+  if (!existing && !(dirty > 0) && !autoLater) return null;
   const parts = [];
-  if (existing) parts.push(`A snapshot dated ${fmtDay(existing.week_date)} already exists (saved ${fmtDateTime(existing.saved_at)}, ${existing.source === 'auto' ? 'automatically' : `manually${existing.saved_by ? ` by ${existing.saved_by}` : ''}`}). It will be replaced.`);
+  if (existing) parts.push(`${had} It will be replaced.`);
   if (dirty > 0) parts.push(`${dirty === 1 ? '1 section has' : `${fmtInt(dirty)} sections have`} unsaved changes, which are not part of the snapshot: it holds the saved text only.`);
-  return { title: existing ? 'Replace the snapshot of today?' : 'Save the snapshot without these changes?', description: parts.join(' '), okText: existing ? 'Replace it' : 'Save snapshot anyway' };
+  if (!existing && autoLater) parts.push(`The automatic snapshot of today, at ${autoLater}, is then skipped: a saved report is never overwritten, so this one stays the report of the week. Wait until then if it should show the state at the end of the day.`);
+  const title = existing ? 'Replace the snapshot of today?' : dirty > 0 ? 'Save the snapshot without these changes?' : 'Save now and skip the automatic snapshot of today?';
+  return { title, description: parts.join(' '), okText: existing ? 'Replace it' : dirty > 0 ? 'Save snapshot anyway' : 'Save now' };
 }
 /** The snapshot saved for `today` (the browser's date) in the list, if any. The server decides in the end (409), this only avoids a round trip. */
 export const snapshotOfDay = (snapshots, day) => (snapshots || []).find((s) => ymd(s.week_date) === day) || null;

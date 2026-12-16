@@ -1,5 +1,5 @@
 /* Weekly Report > Weekly Status Report (the viewer) and its print layout. Only the app's CSS variables, so the light and the dark theme both follow the page. */
-.ws-root { --ws-accent: var(--ant-color-primary, #1f6f78); --ws-auto: #1d5fc9; --ws-manual: #a35f00; --ws-good: #2f7d32; --ws-warn: #c77700; --ws-bad: #cf1322; --ws-fg: var(--ws-accent); min-width: 0; }
+.ws-root { --ws-accent: var(--ant-color-primary, #1f6f78); --ws-auto: #1d5fc9; --ws-manual: #a35f00; --ws-good: #2f7d32; --ws-warn: #9a5a00; --ws-bad: #cf1322; --ws-fg: var(--ws-accent); min-width: 0; }   /* --ws-warn: 5.5:1 on white (#c77700 was 3.5:1) */
 :root[data-theme='dark'] .ws-root { --ws-auto: #6aa6ff; --ws-manual: #eaa944; --ws-good: #6fcf73; --ws-warn: #f0a43a; --ws-bad: #ff7875; --ws-fg: color-mix(in srgb, var(--ws-accent) 45%, #fff); }
 .ws-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ws-good { color: var(--ws-good); } .ws-warn { color: var(--ws-warn); } .ws-bad { color: var(--ws-bad); }
@@ -156,7 +156,8 @@
 /* ---- print / Save as PDF: only the report, on A4 with 12 mm margins. Everything that is not the report (the app shell, the page title and tabs of the host, this toolbar, the check boxes)
    is hidden, but only while THIS report is what is on the screen: a hidden tab pane (antd marks it ant-tabs-tabpane-hidden) does not count, so printing another page or tab is untouched. */
 @media print {
-  @page { size: A4 portrait; margin: 12mm; }
+  @page ws { size: A4 portrait; margin: 12mm; }   /* a NAMED page: an unnamed @page would also set the paper of every other page and tab for the rest of the session, once this file has been loaded */
+  body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) { page: ws; }   /* only while this report is what is on the screen */
   html:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)), body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)),
   body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) #root { height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
   body:has(.ws-root:not(.ant-tabs-tabpane-hidden .ws-root)) .ant-layout-sider,
@@ -194,8 +195,8 @@
   .ws-scroll, .ws-scroll.ws-fit { width: auto; overflow: visible; border-color: var(--border-2); }
   .ws-scroll.ws-fit { width: fit-content; }
   .ws-tbl { font-size: 9px; }
-  .ws-tbl th, .ws-tbl td { padding: 3px 4px; white-space: nowrap; }
-  .ws-tbl thead th { font-size: 7.5px; letter-spacing: .03em; white-space: normal; vertical-align: bottom; }
+  .ws-tbl th, .ws-tbl td { padding: 3px 3px; white-space: nowrap; }
+  .ws-tbl thead th { font-size: 6.5px; letter-spacing: .01em; white-space: normal; vertical-align: bottom; }   /* small enough that the nine columns of a patching table keep their words whole on A4 */
   .ws-tbl thead th:first-child { white-space: nowrap; }
   .ws-scroll, .ws-tbl tr, .ws-box, .ws-mini, .ws-src { break-inside: avoid; }   /* a small table is never split over two pages */
   .ws-tbl thead { display: table-header-group; }

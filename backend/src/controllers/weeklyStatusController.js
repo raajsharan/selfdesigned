@@ -20,7 +20,7 @@ function needWrite(req, res, next) {
 
 /** Deleting a saved report is for an administrator only: a snapshot is a record for future reference. */
 function adminOnly(req, res, next) {
-  if (!['superadmin', 'admin'].includes(req.user.role)) return res.status(403).json({ error: 'Only an administrator can delete a saved report' });
+  if (!svc.isAdmin(req.user)) return res.status(403).json({ error: 'Only an administrator can delete a saved report' });
   next();
 }
 
@@ -36,13 +36,20 @@ async function listSnapshots(req, res) {
   res.json(await svc.listSnapshots());
 }
 
-/** POST /snapshots { replace? } -> saves the report as it is now, dated today. 409 when today already has one and replace is not true. */
+/**
+ * POST /snapshots { replace? } -> saves the report as it is now, dated today. 409 when today already has one and replace is not true. Replacing removes a saved report, so, like
+ * DELETE /snapshots/:id, only an administrator may (403 for anybody else, nothing is changed); the audit row names the report that was replaced.
+ */
 async function createSnapshot(req, res) {
   const b = body(req);
   if (b.replace !== undefined && typeof b.replace !== 'boolean') throw bad('"replace" must be true or false');
   const r = await svc.saveSnapshotNow(req.user, { replace: b.replace === true });
   if (r.exists) return res.status(409).json({ error: `A snapshot dated ${r.exists.week_date} already exists. Save with replace to replace it.`, exists: true, snapshot: r.exists });
-  audit(req, r.replaced ? 'replace' : 'create', 'weekly_status_snapshot', r.snapshot.id, { week_date: r.snapshot.week_date, source: 'manual', replaced: r.replaced, sections: r.sections, size_bytes: r.size });
+  const was = r.replaced_snapshot;
+  audit(req, r.replaced ? 'replace' : 'create', 'weekly_status_snapshot', r.snapshot.id, {
+    week_date: r.snapshot.week_date, source: 'manual', replaced: r.replaced, sections: r.sections, size_bytes: r.size,
+    ...(was ? { replaced_snapshot: { id: was.id, source: was.source, saved_at: was.saved_at, saved_by: was.saved_by } } : {}),
+  });
   res.status(201).json(r.snapshot);
 }
 

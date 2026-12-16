@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  barWidth, conflictText, contentProblem, fmtBannerDate, fmtDateTime, fmtDay, fmtInt, fmtPct, fmtRatio, hourLabel, isDirty, isEmptyText, kpiLine, lastSnapshotText, moveItem,
+  autoLaterToday, barWidth, conflictText, contentProblem, fmtBannerDate, fmtDateTime, fmtDay, fmtInt, fmtPct, fmtRatio, hourLabel, isDirty, isEmptyText, kpiLine, lastSnapshotText, moveItem,
   nextSnapshotText, pagesParams, parseInline, parseMarkup, pctText, safeUrl, saveBody, savedNote, sectionsLabel, shownSelection, snapshotOptions, titleProblem, todayYmd, toggleSlug, weekLabel, ymd,
 } from './helpers.js';
 
@@ -376,4 +376,74 @@ test('editor: the stamp under a section', () => {
   assert.equal(sectionStamp(null), 'Not edited yet');
   const t = new Date(2026, 11, 16, 17, 2).toISOString();
   assert.equal(sectionStamp(sec(1, { updated_at: t, updated_by: 'Priya Nair' })), 'Last saved 16 Dec 2026, 17:02 by Priya Nair');
+});
+
+// ------------------------------------------------------------------------------------------------ a link followed by a long run of closing brackets (it used to be quadratic)
+test('links: trailing punctuation and unmatched closing brackets come off, matched ones stay (one pass)', () => {
+  const cases = [
+    ['see http://a.com/x).', 'see <http://a.com/x>).'],
+    ['(http://a.com/x(1))', '(<http://a.com/x(1)>)'],
+    ['http://a.com/x(1)(2))).', '<http://a.com/x(1)(2)>)).'],
+    ['[http://a.com/x]', '[<http://a.com/x>]'],
+    ['http://a.com/x[0]]', '<http://a.com/x[0]>]'],
+    ['{http://a.com/x}', '{<http://a.com/x>}'],
+    ['http://a.com/x)),;.!?', '<http://a.com/x>)),;.!?'],
+    ['http://a.com/x;)', '<http://a.com/x>;)'],
+    ['http://a.com/x).,', '<http://a.com/x>).,'],
+    ['http://a.com/(x', '<http://a.com/(x>'],
+  ];
+  for (const [text, want] of cases) assert.equal(plain(parseInline(text)), want, text);
+});
+
+test('links: a very long run of closing brackets after a link is parsed in a blink', () => {
+  for (const ch of [')', ']', '}']) {
+    const text = `http://a.com/${ch.repeat(19000)}`;
+    const t0 = performance.now(); const tokens = parseInline(text); parseMarkup(text); parseMarkup(`- ${text}`);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 300, `19,000 "${ch}" took ${Math.round(ms)} ms`);
+    assert.equal(plain(tokens), `<http://a.com/>${ch.repeat(19000)}`);
+  }
+  // an address that really has a long bracketed tail keeps it
+  const open = '('.repeat(5000); const close = ')'.repeat(5000);
+  assert.equal(plain(parseInline(`http://a.com/${open}${close}`)), `<http://a.com/${open}${close}>`);
+});
+
+// ------------------------------------------------------------------------------------------------ the next automatic snapshot, when it will be skipped
+test('next snapshot sentence says when the automatic save is skipped', () => {
+  const base = { at: '2026-12-23T17:00:00.000Z', week_date: '2026-12-23', enabled: true };
+  const manual = { id: 9, week_date: '2026-12-23', saved_at: new Date(2026, 11, 23, 10, 0).toISOString(), source: 'manual', saved_by: 'Sam' };
+  assert.equal(nextSnapshotText({ ...base, skip: null }, { hour: 17 }), 'Next automatic snapshot: Wed 23 Dec 2026, 17:00 (server time)');
+  assert.equal(nextSnapshotText({ ...base, skip: { reason: 'exists', snapshot: manual } }, { hour: 17 }),
+    'Next automatic snapshot: Wed 23 Dec 2026, 17:00 (server time). It will be skipped: the report of that day is already saved (manually by Sam, 23 Dec 2026, 10:00) and a saved report is never overwritten');
+  assert.equal(nextSnapshotText({ ...base, skip: { reason: 'deleted' } }, { hour: 17 }), 'Next automatic snapshot: Wed 23 Dec 2026, 17:00 (server time). It will be skipped: the automatic report of that day was deleted and is not made again');
+  assert.equal(nextSnapshotText({ ...base, enabled: false, skip: { reason: 'deleted' } }, { hour: 17 }), 'Automatic snapshots are off');
+});
+
+test('autoLaterToday: only when the automatic snapshot is still to come on the server\'s date today', () => {
+  const next = { at: '2026-12-16T11:30:00.000Z', week_date: '2026-12-16', enabled: true, skip: null };
+  const before = Date.parse('2026-12-16T05:00:00.000Z'); const after = Date.parse('2026-12-16T12:00:00.000Z');
+  assert.equal(autoLaterToday(next, '2026-12-16', { hour: 17 }, before), '17:00 (server time)');
+  assert.equal(autoLaterToday(next, '2026-12-16', null, before), 'later today');
+  assert.equal(autoLaterToday(next, '2026-12-16', { hour: 17 }, after), null, 'the slot has passed');
+  assert.equal(autoLaterToday(next, '2026-12-15', { hour: 17 }, before), null, 'not today on the server');
+  assert.equal(autoLaterToday({ ...next, enabled: false }, '2026-12-16', { hour: 17 }, before), null);
+  assert.equal(autoLaterToday({ ...next, skip: { reason: 'exists' } }, '2026-12-16', { hour: 17 }, before), null, 'already skipped');
+  assert.equal(autoLaterToday(null, '2026-12-16', null, before), null); assert.equal(autoLaterToday({ ...next, at: null }, '2026-12-16', null, before), null);
+  assert.equal(autoLaterToday({ ...next, at: 'x' }, '2026-12-16', null, before), null);
+});
+
+test('editor: replacing a saved report is for an administrator; saving now before the automatic snapshot says it will be skipped', () => {
+  const today = { id: 7, week_date: '2026-12-16', saved_at: new Date(2026, 11, 16, 10, 0).toISOString(), source: 'manual', saved_by: 'Sam' };
+  const b = snapshotPrompt({ existing: today, dirty: 3, canReplace: false });
+  assert.equal(b.blocked, true); assert.equal(b.title, 'Today already has a saved report');
+  assert.match(b.description, /^A snapshot dated Wed 16 Dec 2026 already exists \(saved 16 Dec 2026, 10:00, manually by Sam\)\. Only an administrator can replace a saved report\.$/);
+  const a = snapshotPrompt({ existing: today, dirty: 0, canReplace: true }); assert.equal(a.blocked, undefined); assert.equal(a.okText, 'Replace it');
+  assert.equal(snapshotPrompt({ existing: today, dirty: 0 }).okText, 'Replace it', 'an administrator is the default');
+  // nothing saved today, the automatic one is still to come: say so before taking its date
+  const c = snapshotPrompt({ existing: null, dirty: 0, autoLater: '17:00 (server time)' });
+  assert.equal(c.title, 'Save now and skip the automatic snapshot of today?'); assert.equal(c.okText, 'Save now');
+  assert.match(c.description, /^The automatic snapshot of today, at 17:00 \(server time\), is then skipped: a saved report is never overwritten/);
+  const d = snapshotPrompt({ existing: null, dirty: 1, autoLater: '17:00 (server time)' });
+  assert.equal(d.title, 'Save the snapshot without these changes?'); assert.match(d.description, /^1 section has unsaved changes.* The automatic snapshot of today, at 17:00/);
+  assert.equal(snapshotPrompt({ existing: null, dirty: 0, autoLater: null }), null);
 });

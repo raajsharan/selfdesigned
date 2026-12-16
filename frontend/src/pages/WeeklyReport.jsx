@@ -18,6 +18,7 @@ export default function WeeklyReport() {
   const [tablesVersion, setTablesVersion] = useState(0);   // changes when the Pivot Table tab saved, changed or deleted a table: the cards of the Report tab follow
   const { canWrite } = useAuth();
   const [snapshotId, setSnapshotId] = useState(null);   // the saved week the Weekly Status Report tab shows (null = Current (live)); the editor's "View" sets it
+  const [statusSel, setStatusSel] = useState([]);      // the inventories ticked under "Assets:" in the Weekly Status Report tab: kept here so they survive the tab being read again
   const [statusKey, setStatusKey] = useState(0);         // a new value makes the Weekly Status Report tab read the report again (see below)
   const statusStale = useRef(false);                     // true while the editor changed something the report shows and the report has not been read again since
   useEffect(() => { api.get('/reports/weekly').then((r) => setD(r.data)); }, []);
@@ -36,7 +37,7 @@ export default function WeeklyReport() {
       <Tabs activeKey={tab} onChange={onTab} items={[
         { key: 'report', label: 'Report', children: d ? <><ReportBody d={d} /><SavedPivotCards version={tablesVersion} /></> : <Spin /> },
         { key: 'pivot', label: 'Pivot Table', children: <Suspense fallback={<Spin />}><PivotTab onTablesChanged={() => setTablesVersion((v) => v + 1)} /></Suspense> },
-        { key: 'status', label: 'Weekly Status Report', children: <Suspense fallback={<Spin />}><StatusTab key={statusKey} snapshotId={snapshotId} onSnapshotChange={setSnapshotId} /></Suspense> },
+        { key: 'status', label: 'Weekly Status Report', children: <Suspense fallback={<Spin />}><StatusTab key={statusKey} snapshotId={snapshotId} onSnapshotChange={setSnapshotId} selectedSlugs={statusSel} onSelectedChange={setStatusSel} /></Suspense> },
         ...(canWrite ? [{ key: 'edit', label: 'Update Weekly Status', children: <Suspense fallback={<Spin />}><StatusEditorTab active={tab === 'edit'} onViewSnapshot={viewSnapshot} onSnapshotDeleted={onSnapshotDeleted} onChanged={() => { statusStale.current = true; }} /></Suspense> }] : []),
       ]} />
     </div>

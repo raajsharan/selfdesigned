@@ -1,5 +1,6 @@
-import { Alert, Button, Popconfirm, Table } from 'antd';
+import { Alert, Button, Table } from 'antd';
 import { DeleteOutlined, EyeOutlined } from '@ant-design/icons';
+import Confirm from './Confirm';
 import { fmtDateTime, fmtDay, savedByText } from './helpers';
 
 /**
@@ -18,9 +19,9 @@ export default function SavedWeeks({ snaps, isAdmin, deletingId, onView, onDelet
         <span className="wse-row-btns">
           <Button size="small" icon={<EyeOutlined />} onClick={() => onView(r.id)} aria-label={`View the report of ${fmtDay(r.week_date)}`}>View</Button>
           {isAdmin && (
-            <Popconfirm title={`Delete the saved report of ${fmtDay(r.week_date)}?`} description="This cannot be undone." okText="Delete" okButtonProps={{ danger: true }} placement="topRight" onConfirm={() => onDelete(r)}>
+            <Confirm title={`Delete the saved report of ${fmtDay(r.week_date)}?`} description="This cannot be undone." okText="Delete" okButtonProps={{ danger: true }} placement="topRight" onConfirm={() => onDelete(r)}>
               <Button size="small" danger icon={<DeleteOutlined />} loading={deletingId === r.id} aria-label={`Delete the saved report of ${fmtDay(r.week_date)}`} />
-            </Popconfirm>
+            </Confirm>
           )}
         </span>
       ),
