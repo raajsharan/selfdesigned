@@ -1,4 +1,8 @@
+const crypto = require('crypto');
+const { isTransientDbError } = require('../config/db');
+
 const prod = () => process.env.NODE_ENV !== 'development';   // only an explicit development run shows error detail
+const DB_BLIP = 'The database connection failed for a moment. Please try again.';
 
 module.exports = (err, req, res, _next) => {
   if (res.headersSent) return;
@@ -10,7 +14,15 @@ module.exports = (err, req, res, _next) => {
   if (err.code === '23503') return res.status(409).json({ error: 'Record is referenced by other data' });
   if (err.code === '23502') return res.status(400).json({ error: 'A required field is missing' });
   if (err.code === '22P02' || err.code === '22007' || err.code === '22008') return res.status(400).json({ error: 'Invalid value supplied' });
+  if (err.code === '22001' || err.code === '22021' || err.code === '22P05') return res.status(400).json({ error: 'Invalid value supplied' });   // too long, a NUL or an unusable character
   if (err.name === 'MulterError') return res.status(400).json({ error: err.message });
-  console.error(`[error] ${req.method} ${req.originalUrl}:`, err);
-  res.status(500).json({ error: 'Internal server error', ...(prod() ? {} : { detail: err.message }) });
+  const who = `${req.method} ${req.originalUrl} user=${(req.user && req.user.id) || '-'}`;
+  if (isTransientDbError(err)) {   // a lost, refused or timed-out database connection: nothing is wrong with the request, so say so and let the client try again
+    console.error(`[error] ${who} : database connection failed (${err.code || err.name}): ${err.message}`);
+    res.set('Retry-After', '2');
+    return res.status(503).json({ error: DB_BLIP, retryable: true });
+  }
+  const ref = crypto.randomBytes(3).toString('hex');   // shown to the user, printed in the log line: the way to find this error in the journal
+  console.error(`[error] ref=${ref} ${who} : ${(err && err.stack) || err}${err && err.code ? ` [code=${err.code}]` : ''}`);
+  res.status(500).json({ error: 'Internal server error', ref, ...(prod() ? {} : { detail: err.message }) });
 };

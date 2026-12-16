@@ -5,6 +5,11 @@ const { Pool } = require('pg');
  *   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
  * Passing the password as a plain value means characters like @ : / # need no URL-encoding.
  * DATABASE_URL is still honoured if set (it overrides the separate variables).
+ *
+ * The connection pool is tuned with (all optional):
+ *   DB_POOL_MAX            most connections this process opens (default 20; keep the sum over all clients below PostgreSQL's max_connections)
+ *   DB_CONNECT_TIMEOUT_MS  how long a request waits for a free or a new connection before it fails with a clear error instead of hanging (default 10000, 0 = wait forever)
+ *   DB_IDLE_TIMEOUT_MS     how long an unused connection is kept open (default 30000)
  */
 function readConfig() {
   const e = process.env;
@@ -18,23 +23,132 @@ const dbConfig = readConfig();
 if (!dbConfig.password && process.env.NODE_ENV === 'production') { console.error('[db] DB_PASSWORD is required in production'); process.exit(1); }
 if (!dbConfig.password) console.warn('[db] DB_PASSWORD is empty - this only works if PostgreSQL trusts local connections');
 
-const pool = new Pool({ ...dbConfig, max: 20 });
-pool.on('error', (err) => console.error('[db] idle client error:', err.message));
+/** A whole number from the environment, else the default: a typo must not silently turn a limit off. */
+function envInt(name, dflt, min) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return dflt;
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= min) return n;
+  console.warn(`[db] ignoring ${name}="${raw}" (must be a whole number >= ${min}); using ${dflt}`);
+  return dflt;
+}
+const poolOptions = {
+  max: envInt('DB_POOL_MAX', 20, 1),
+  connectionTimeoutMillis: envInt('DB_CONNECT_TIMEOUT_MS', 10000, 0),
+  idleTimeoutMillis: envInt('DB_IDLE_TIMEOUT_MS', 30000, 0),
+  keepAlive: true, keepAliveInitialDelayMillis: 10000,   // a firewall or NAT that forgets an idle connection is noticed instead of hanging the next query
+  application_name: 'inventory-backend',                 // shows in pg_stat_activity
+};
 
-/** Run fn(client) inside a transaction. */
-async function withTx(fn) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const out = await fn(client);
-    await client.query('COMMIT');
-    return out;
-  } catch (e) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw e;
-  } finally {
-    client.release();
-  }
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// What counts as "the connection failed for a moment": the socket was reset / refused / closed, the server is shutting down, restarting or full, or the pool could not
+// hand out a connection in time. A retry of the same request normally works. 40001 / 40P01 (serialization failure, deadlock) and 57014 (query cancelled) are NOT
+// connection errors: the statement ran and was refused, so they are left alone.
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN',
+  '57P01', '57P02', '57P03', '53300']);   // admin shutdown, crash shutdown, cannot connect now (starting up), too many connections
+const TRANSIENT_TEXT = /connection terminated|timeout exceeded when trying to connect|not queryable|connection ended unexpectedly|server closed the connection unexpectedly/i;
+
+function isTransientDbError(err, depth = 0) {
+  if (!err || typeof err !== 'object' || depth > 2) return false;
+  const code = String(err.code || '');
+  if (TRANSIENT_CODES.has(code) || /^08[0-9A-Z]{3}$/.test(code)) return true;   // 08xxx: connection exception
+  if (TRANSIENT_TEXT.test(String(err.message || ''))) return true;
+  return Array.isArray(err.errors) && err.errors.some((e) => isTransientDbError(e, depth + 1));   // AggregateError of a connect that tried several addresses
 }
 
-module.exports = { pool, query: (t, p) => pool.query(t, p), withTx, dbConfig };
+/**
+ * True for a statement that only reads: SELECT, SHOW, or WITH without INSERT / UPDATE / DELETE / MERGE. Only such a statement is ever repeated after a connection error;
+ * a write could have been applied before the connection broke. Anything this does not recognise counts as a write.
+ */
+function isPlainRead(sql) {
+  if (typeof sql !== 'string') return false;
+  const s = sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');   // leading blanks and comments
+  const m = /^(select|show|with)\b/i.exec(s);
+  if (!m) return false;
+  return m[1].toLowerCase() !== 'with' || !/\b(insert|update|delete|merge)\b/i.test(s);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * { query, withTx } on top of a pg Pool (a parameter so the behaviour can be tested with a fake pool).
+ *  - query(text, params): like pool.query, but a plain read that fails with a transient connection error is repeated ONCE after a short pause. A second failure is
+ *    surfaced as it is. Writes are never repeated.
+ *  - withTx(fn): runs fn(client) in a transaction. The checked-out client has an 'error' listener for the whole transaction: a dropped connection rejects the
+ *    transaction instead of crashing the process with an unhandled 'error' event, and a broken client is destroyed instead of going back to the pool.
+ * Logs (at most one line per `satLogMs`) when requests are queueing for a connection.
+ */
+function createDbHelpers(pool, { retryDelayMs = 150, satLogMs = 30000, rollbackWaitMs = 5000, log = console, now = Date.now } = {}) {
+  let lastSatLog = -Infinity;
+  const noteSaturation = () => {
+    if (!(pool.waitingCount > 0) || pool.idleCount > 0) return;   // an idle connection is about to be handed to the waiting request: that is not saturation
+    const t = now();
+    if (t - lastSatLog < satLogMs) return;
+    lastSatLog = t;
+    log.warn(`[db] pool saturated: total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount} max=${pool.options && pool.options.max}`);
+  };
+  const describe = (e) => `${e.code ? `${e.code} ` : ''}${e.message}`;
+
+  async function runQuery(text, params) {
+    const p = pool.query(text, params);
+    noteSaturation();
+    return p;
+  }
+  async function query(text, params) {
+    try { return await runQuery(text, params); } catch (err) {
+      const sql = typeof text === 'string' ? text : text && text.text;
+      if (!isTransientDbError(err) || !isPlainRead(sql)) throw err;
+      log.warn(`[db] read failed (${describe(err)}); trying once more`);
+      await sleep(retryDelayMs);
+      return runQuery(text, params);
+    }
+  }
+
+  const rollback = (client) => new Promise((resolve) => {   // true when the transaction was rolled back; a dead or hanging connection must not hold the request
+    const timer = setTimeout(() => resolve(false), rollbackWaitMs);
+    Promise.resolve().then(() => client.query('ROLLBACK')).then(() => resolve(true), () => resolve(false)).then(() => clearTimeout(timer));
+  });
+
+  async function connect() {
+    const p = pool.connect();
+    noteSaturation();
+    return p;
+  }
+  /** Run fn(client) inside a transaction. */
+  async function withTx(fn) {
+    let client;
+    try { client = await connect(); } catch (err) {
+      if (!isTransientDbError(err)) throw err;
+      log.warn(`[db] connect failed (${describe(err)}); trying once more`);   // nothing was sent yet, so trying again cannot repeat a write
+      await sleep(retryDelayMs);
+      client = await connect();
+    }
+    let lost = null;   // set when the connection broke under this transaction
+    const onError = (e) => { if (!lost) { lost = e; log.error(`[db] transaction connection error: ${describe(e)}`); } };
+    client.on('error', onError);
+    let destroy = null;
+    try {
+      await client.query('BEGIN');
+      const out = await fn(client);
+      await client.query('COMMIT');
+      return out;
+    } catch (e) {
+      if (!lost && !(await rollback(client))) destroy = e;   // a ROLLBACK that fails or hangs means the connection is not usable
+      if (isTransientDbError(e)) destroy = destroy || e;
+      throw e;
+    } finally {
+      client.removeListener('error', onError);
+      client.release(lost || destroy || undefined);   // an Error removes the client from the pool, so a dead connection is never handed out again
+    }
+  }
+  return { query, withTx };
+}
+
+const pool = new Pool({ ...dbConfig, ...poolOptions });
+pool.on('error', (err) => console.error('[db] idle client error:', err.message));
+// A client that is checked out has no pool listener for 'error'. Every other user of the pool reports a lost connection through the failing query, so this is only a
+// backstop: an 'error' event nobody listens for would end the process.
+pool.on('connect', (client) => client.on('error', () => {}));
+const helpers = createDbHelpers(pool);
+
+module.exports = { pool, query: helpers.query, withTx: helpers.withTx, dbConfig, isTransientDbError, isPlainRead, createDbHelpers };

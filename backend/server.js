@@ -1,6 +1,7 @@
 const path = require('path');
 // Resolve .env next to this file, not the process cwd, so it loads however the app is launched (pm2, systemd, etc.).
 require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('./src/bootstrap/processGuards');   // log a stray promise rejection and keep running; log an uncaught exception and exit so systemd restarts the server
 const fs = require('fs');
 const express = require('express');
 const helmet = require('helmet');
