@@ -297,7 +297,10 @@ module.exports = function buildDiscoveryController(typeKey) {
     const { rows, total } = await filledRows(req, req.query, pageSize, (page - 1) * pageSize);
     const [s] = (await db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE ip_source IS NULL AND ip_address <> '' AND ip_address IS NOT NULL)::int AS discovered,
       COUNT(*) FILTER (WHERE ip_source = 'mac_mapping')::int AS from_mapping, COUNT(*) FILTER (WHERE ip_address IS NULL OR ip_address = '')::int AS missing FROM (${T.view}) t WHERE NOT is_template`)).rows;
-    res.json({ rows, total, page, pageSize, summary: s, pending: rows.filter((r) => r.pending).length });
+    // The states the Status filter offers: the ones that exist (with their counts) for the chosen server, whatever the other filters say, so the list does not shrink while filtering.
+    const sw = where({ server_id: req.query.server_id });
+    const states = (await db.query(`SELECT state, COUNT(*)::int AS n FROM (${T.view}) t WHERE ${sw.sql} AND NOT is_template AND state IS NOT NULL AND state <> '' GROUP BY state ORDER BY n DESC, state`, sw.p)).rows;
+    res.json({ rows, total, page, pageSize, summary: s, states, pending: rows.filter((r) => r.pending).length });
   };
 
   const filledApply = async (req, res) => {

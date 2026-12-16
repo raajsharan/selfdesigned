@@ -41,6 +41,7 @@ function InvTag({ r }) {
   return <Tooltip title={title ? `Found on "${title}"${rec}${by ? `, matched by ${by}` : ''}` : 'Found on a page you cannot open'}><Tag color="green" style={{ cursor: 'help' }}>In inventory</Tag></Tooltip>;
 }
 const stateTag = (s) => <Tag color={/on|run/i.test(s || '') && !/off/i.test(s || '') ? 'green' : /off|stop/i.test(s || '') ? 'default' : 'blue'}>{(s || 'unknown').replace('POWERED_', '').toLowerCase()}</Tag>;
+const stateLabel = (v) => { const t = String(v).replace(/^POWERED_/, 'Powered ').replace(/_/g, ' ').toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };   // POWERED_ON -> Powered on, running -> Running
 
 /** The first MAC address; a VM with more than one gets a "+N more" link that opens the rest in a popup next to it. */
 function MacCell({ macs }) {
@@ -63,7 +64,7 @@ function MacCell({ macs }) {
 function FilledTab({ type, servers }) {
   const { message } = App.useApp(); const { canWrite } = useAuth();
   const [d, setD] = useState(null); const [loading, setLoading] = useState(false); const [applying, setApplying] = useState(false);
-  const [f, setF] = useState({ q: '', server_id: undefined, ip: undefined }); const [page, setPage] = useState(1); const [size, setSize] = useState(50); const [add, setAdd] = useState(null);
+  const [f, setF] = useState({ q: '', server_id: undefined, state: undefined, ip: undefined }); const [page, setPage] = useState(1); const [size, setSize] = useState(50); const [add, setAdd] = useState(null);
   const load = useCallback(() => {
     setLoading(true);
     const params = { page, pageSize: size, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)) };
@@ -83,6 +84,7 @@ function FilledTab({ type, servers }) {
     <div className="toolbar">
       <Input.Search allowClear placeholder="Search name, IP, MAC, OS" style={{ width: 260 }} onSearch={(q) => set({ q })} />
       <Select allowClear placeholder="Server" style={{ width: 170 }} options={servers.map((x) => ({ value: x.id, label: x.name }))} onChange={(v) => set({ server_id: v })} />
+      <Select allowClear placeholder="Status" style={{ width: 170 }} options={(d?.states || []).map((x) => ({ value: x.state, label: `${stateLabel(x.state)} (${x.n})` }))} onChange={(v) => set({ state: v })} />
       <Select allowClear placeholder="IP address" style={{ width: 190 }} onChange={(v) => set({ ip: v })} options={[{ value: 'missing', label: 'Without an IP' }, { value: 'mapped', label: 'Filled from MAC mapping' }, { value: 'discovered', label: 'Discovered' }]} />
       <div className="grow" />
       {canWrite && <Popconfirm title="Fill empty IP addresses from the MAC mapping files?" description="VMs without a discovered IP get the IP of their MAC address from the uploaded files. Discovered IPs are never changed." okText="Update" onConfirm={apply}>
