@@ -121,7 +121,7 @@ async function insertRecord(client, page, input, user) {
   for (const k of Object.keys(data)) if (data[k] === null) delete data[k];
   finalize(page, data, secrets);
   const cols = promote(page, data);
-  await validateTag(cols.department, cols.asset_tag);
+  await validateTag(cols.department, cols.asset_tag, client);   // on the transaction's own connection: a second one from the pool would deadlock when all of them are in transactions
   await assertGlobalUnique(client, null, cols); await assertFieldUnique(client, page, null, data);
   const names = Object.values(ROLE_COLUMNS);
   const { rows } = await client.query(
@@ -141,7 +141,7 @@ async function updateRecord(client, page, id, input, user) {
   finalize(page, data, secrets);
   const cols = promote(page, data);
   if (!cur[0].is_decommissioned) {
-    await validateTag(cols.department, cols.asset_tag);
+    await validateTag(cols.department, cols.asset_tag, client);
     await assertGlobalUnique(client, id, cols); await assertFieldUnique(client, page, id, data);
   } else { cols.asset_tag = null; cols.ip_address = null; }   // decommissioned records hold no tag / IP
   const names = Object.values(ROLE_COLUMNS);
@@ -534,9 +534,17 @@ exports.viewExport = async (req, res) => {
     payload.rows.map((r) => Object.fromEntries(cols.map((c) => [c.id, c.id === '_page' ? r.page_title : colValue(r.data, c.keys)]))));
 };
 
-/** Used by discovery "add to inventory". */
-exports.createFromData = async (page, data, user) => {
-  const row = await db.withTx((c) => insertRecord(c, page, data, user));
+/**
+ * Used by discovery "add to inventory". `opts.lock`: keys (the VM, the asset tag) that only one transaction may hold at a time. A second request for the same key waits
+ * here until the first has committed, then `opts.before(client)` re-checks what the first one may have changed (is the VM in the inventory now?) before anything is
+ * inserted. Without it two clicks, or two users taking the same "next free tag", both pass the check and both insert. The locks are released at commit or rollback.
+ */
+exports.createFromData = async (page, data, user, opts = {}) => {
+  const row = await db.withTx(async (c) => {
+    for (const k of [...(opts.lock || [])].sort()) await c.query('SELECT pg_advisory_xact_lock(7311, hashtext($1))', [k]);   // always in the same order: no deadlock between two requests
+    if (opts.before) await opts.before(c);
+    return insertRecord(c, page, data, user);
+  });
   return row;
 };
 exports.display = display;

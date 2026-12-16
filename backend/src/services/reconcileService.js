@@ -112,16 +112,16 @@ function buildInventoryIndex(rows, fieldsByPage) {
   return idx;
 }
 
-/** Index of live (non-deleted, non-decommissioned) inventory assets for matching discovered VMs. */
-async function loadInventoryIndex() {
-  const pages = (await db.query("SELECT id, config->'fields' AS fields FROM inventory_pages WHERE kind = 'records'")).rows;
+/** Index of live (non-deleted, non-decommissioned) inventory assets for matching discovered VMs. `q`: the transaction client when called inside one. */
+async function loadInventoryIndex(q = db) {
+  const pages = (await q.query("SELECT id, config->'fields' AS fields FROM inventory_pages WHERE kind = 'records'")).rows;
   // only the keys of the fields that can hold a name, an IP or a MAC leave the database: a record can hold kilobytes of other data
   const keys = new Set();
   for (const p of pages) { const f = fallbackFields(p.fields); for (const k of [...f.name, ...f.ip, ...f.mac]) keys.add(k); }
   const ks = [...keys];
   const parts = [];   // jsonb_build_object takes at most 100 arguments: 40 keys at a time
   for (let i = 0; i < ks.length; i += 40) parts.push(`jsonb_build_object(${ks.slice(i, i + 40).map((_, j) => `$${i + j + 1}::text, r.data->$${i + j + 1}::text`).join(', ')})`);
-  const { rows } = await db.query(`SELECT (SELECT p.slug FROM inventory_pages p WHERE p.id = r.page_id) AS source, r.page_id, r.id, r.vm_name, r.hostname, r.ip_address, r.mac_address, r.os_type, r.asset_tag, r.department,
+  const { rows } = await q.query(`SELECT (SELECT p.slug FROM inventory_pages p WHERE p.id = r.page_id) AS source, r.page_id, r.id, r.vm_name, r.hostname, r.ip_address, r.mac_address, r.os_type, r.asset_tag, r.department,
       CASE WHEN COALESCE(r.vm_name, '') = '' OR COALESCE(r.hostname, '') = '' OR COALESCE(r.ip_address, '') = '' OR COALESCE(r.mac_address, '') = '' THEN ${parts.length ? parts.join(' || ') : "'{}'::jsonb"} END AS data
     FROM inventory_records r WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE ORDER BY r.id`, ks);
   return buildInventoryIndex(rows, new Map(pages.map((p) => [p.id, p.fields])));

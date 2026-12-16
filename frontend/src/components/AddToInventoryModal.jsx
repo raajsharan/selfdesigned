@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, AutoComplete, Form, Input, InputNumber, Modal, Select, Spin, Tag } from 'antd';
+import { Alert, App, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Spin, Tag } from 'antd';
 import { Link } from 'react-router-dom';
 import api, { errMsg } from '../api/client';
 import { usePages } from '../context/PagesContext';
@@ -11,9 +11,9 @@ import { usePages } from '../context/PagesContext';
  */
 export default function AddToInventoryModal({ type, vm, open, onClose, onDone }) {
   const { message } = App.useApp(); const [form] = Form.useForm(); const [dd, setDd] = useState({}); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(false);
-  const [info, setInfo] = useState(null);
+  const [info, setInfo] = useState(null); const [loadErr, setLoadErr] = useState(null);
   const { pages } = usePages(); const targets = useMemo(() => pages.filter((p) => p.kind === 'records'), [pages]);
-  const tagReq = useRef(0);
+  const tagReq = useRef(0); const defReq = useRef(0); const submitting = useRef(false);
   // Department, location and assigned user come from the record of the VM's host (the "Virtual Env. Records" page when the host is on it).
   const hostPage = info?.host_record_page ? pages.find((p) => p.slug === info.host_record_page)?.title : null;
   const hostNote = hostPage ? `From its host's record on ${hostPage}` : 'Same as its host';
@@ -29,21 +29,30 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
     } catch { /* the page has no tag range / no tag field: leave it empty */ }
   }, [form]);
 
-  useEffect(() => {
-    if (!open || !vm) return;
-    form.resetFields(); setInfo(null); setLoading(true);
-    const page = (targets.find((p) => /^assets?[\s_-]*records?$/i.test(p.title) || /^assets?([_-]?records?)?$/i.test(p.slug)) || targets.find((p) => /asset/i.test(`${p.title} ${p.slug}`)) || targets[0])?.slug;   // Assets Records first
-    // The row already knows the basics; the server adds the host, OS version, department and location.
-    form.setFieldsValue({ page, vm_name: vm.name, hostname: vm.name, ip_address: vm.ip_address, mac_address: (vm.mac_addresses || [])[0], server_status: vm.is_off ? 'Inactive' : 'Active' });
+  /** What the server knows about the VM and its host. A late answer of an earlier call (an old VM, a slow first try) is ignored. */
+  const loadDefaults = useCallback(() => {
+    const mine = ++defReq.current;
+    setLoading(true); setLoadErr(null);
     api.get(`/${type}/vms/${vm.id}/inventory-defaults`).then((r) => {
+      if (mine !== defReq.current) return;
       const d = r.data; setInfo(d);
       form.setFieldsValue({ vm_name: d.name, hostname: d.hostname, ip_address: d.ip_address || undefined, mac_address: d.mac_address || undefined, os_type: d.os_type || undefined, os_version: d.os_version || undefined,
         server_status: d.server_status, power_state: d.power_state || undefined, host_name: d.host_name || undefined, host_ip: d.host_ip || undefined, cpu_count: d.cpu_count || undefined, memory_gb: d.memory_gb || undefined,
         cluster: d.cluster || undefined, datacenter: d.datacenter || undefined, department: d.department || undefined, location: d.location || undefined,
         disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined, vm_folder: d.vm_folder || undefined, discovery_server: d.discovery_server || undefined, vm_id: d.vm_id || undefined });
-      fillTag(page, d.department);
-    }).catch((e) => message.error(errMsg(e))).finally(() => setLoading(false));
-  }, [open, vm, form, targets, type, message, fillTag]);
+      fillTag(form.getFieldValue('page'), d.department);
+    }).catch((e) => { if (mine !== defReq.current) return; const m = errMsg(e); setLoadErr(m); message.error(m); }).finally(() => { if (mine === defReq.current) setLoading(false); });
+  }, [type, vm, form, message, fillTag]);
+
+  useEffect(() => {
+    if (!open || !vm) return undefined;
+    form.resetFields(); setInfo(null);
+    const page = (targets.find((p) => /^assets?[\s_-]*records?$/i.test(p.title) || /^assets?([_-]?records?)?$/i.test(p.slug)) || targets.find((p) => /asset/i.test(`${p.title} ${p.slug}`)) || targets[0])?.slug;   // Assets Records first
+    // The row already knows the basics; the server adds the host, OS version, department and location.
+    form.setFieldsValue({ page, vm_name: vm.name, hostname: vm.name, ip_address: vm.ip_address, mac_address: (vm.mac_addresses || [])[0], server_status: vm.is_off ? 'Inactive' : 'Active' });
+    loadDefaults();
+    return () => { defReq.current += 1; };   // closing the dialog (or another VM) drops the answer that is still on its way
+  }, [open, vm, form, targets, loadDefaults]);
 
   const opts = (k) => (dd[k] || []).map((v) => ({ value: v, label: v }));
   const osVersions = useMemo(() => { const t = form.getFieldValue('os_type'); const parents = dd.$parents?.os_version || {}; const all = dd.os_version || []; const mine = all.filter((v) => { const ps = [].concat(parents[v] || []); return !ps.length || !t || ps.some((p) => String(p).toLowerCase() === String(t).toLowerCase()); }); return (mine.length ? mine : all).map((v) => ({ value: v })); }, [dd, form, open, info]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -68,14 +77,21 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
   };
 
   const submit = async () => {
-    const v = await form.validateFields(); setBusy(true);
-    try { await api.post(`/${type}/vms/${vm.id}/add-to-inventory`, v); message.success('Added'); onDone(); } catch (e) { message.error(errMsg(e)); } finally { setBusy(false); }
+    if (submitting.current) return;   // a second click while the first one is still validating or saving must not send a second request
+    submitting.current = true;
+    try {
+      let v; try { v = await form.validateFields(); } catch { return; }   // the form shows what is missing
+      setBusy(true);
+      try { await api.post(`/${type}/vms/${vm.id}/add-to-inventory`, v); message.success('Added'); onDone(); } catch (e) { message.error(errMsg(e)); } finally { setBusy(false); }
+    } finally { submitting.current = false; }
   };
   const row = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' };
   return (
     <Modal open={open} onCancel={onClose} onOk={submit} confirmLoading={busy} okButtonProps={{ disabled: !targets.length || loading }} okText="Add record" title={`Add ${vm?.name || ''} to a page`} destroyOnClose width={720}>
       {!targets.length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="There is no page to add it to yet" description={<>Create a records page in the <Link to="/admin/pages">Page Designer</Link> first.</>} />}
       {vm && !(vm.mac_addresses || []).length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="No MAC address was discovered for this VM" description="If the chosen page requires one, enter it below." />}
+      {loadErr && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="The details of this VM could not be loaded" description={loadErr}
+        action={<Button size="small" type="primary" onClick={loadDefaults} disabled={loading}>Try again</Button>} />}
       <Spin spinning={loading}>
         {info && !info.host_record_page && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="The host's record was not found"
           description={<>No record of the host ({(info.host_tried || [info.host_name]).filter(Boolean).join(' / ')}) was found on Virtual Env. Records, by name or IP address, so Department, Location and Assigned user are empty. Add the host there, or fill them in here.</>} />}

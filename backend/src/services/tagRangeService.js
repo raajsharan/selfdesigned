@@ -4,15 +4,16 @@ const { bad } = require('../utils/httpError');
 
 const format = (r, n) => String(n).padStart(r.pad, '0');
 
-async function getRange(department) {
+/** `client`: the transaction client when called inside one (a transaction must not wait for a second pool connection). */
+async function getRange(department, client = db) {
   if (!department) return null;
-  const { rows } = await db.query('SELECT * FROM department_tag_ranges WHERE department = $1 AND is_active', [department]);
+  const { rows } = await client.query('SELECT * FROM department_tag_ranges WHERE department = $1 AND is_active', [department]);
   return rows[0] || null;
 }
 
 /** If the department has a range, the tag must be a number inside it. */
-async function validateTag(department, tag) {
-  const range = await getRange(department);
+async function validateTag(department, tag, client = db) {
+  const range = await getRange(department, client);
   if (!range || !tag) return;
   const n = /^\d+$/.test(tag) ? parseInt(tag, 10) : NaN;
   if (Number.isNaN(n) || n < range.range_start || n > range.range_end) {
@@ -21,7 +22,7 @@ async function validateTag(department, tag) {
 }
 
 async function nextFreeTags(department, count = 1, client = db) {
-  const range = await getRange(department);
+  const range = await getRange(department, client);
   if (!range) throw bad(`No tag range configured for department "${department}"`);
   const { rows } = await client.query(
     `SELECT asset_tag FROM (${unionSql('asset_tag', "asset_tag IS NOT NULL AND asset_tag <> '' AND is_deleted = FALSE")}) t WHERE asset_tag ~ '^[0-9]+$'`);

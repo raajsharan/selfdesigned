@@ -353,12 +353,13 @@ module.exports = function buildDiscoveryController(typeKey) {
     if (page.kind !== 'records') throw bad('Choose a records page, not a view');
     if (!req.user.pages.has(pageKey(page.slug))) throw forbidden('You do not have access to that page');
     const mac = o.mac_address || (v.mac_addresses || [])[0];
-    const idx = await loadInventoryIndex();
-    const hit = classify({ name: v.name, hostname: v.guest_hostname, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
-    if (hit.status !== 'not_in_inventory') {
+    const assertNotInInventory = (idx) => {
+      const hit = classify({ name: v.name, hostname: v.guest_hostname, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
+      if (hit.status === 'not_in_inventory') return;
       const seen = redact(hit, req.user);
       throw conflict(seen.asset.restricted ? 'Already in inventory (on a page you cannot open)' : `Already in inventory (${hit.asset.source} #${hit.asset.id}, matched by ${hit.matched_by})`);
-    }
+    };
+    assertNotInInventory(await loadInventoryIndex());
     // Only the fields kept in the dialog (Administration > Add-to-Inventory Fields) are pushed. Each goes into the page's field that carries its role (Name, IP address,
     // Department ...) or, for the others (OS version, host, CPU, power state ...), the page's field with a matching name. A page without such a field simply skips it.
     const cfg = (await addFields.effective()).filter((f) => f.enabled);
@@ -384,7 +385,10 @@ module.exports = function buildDiscoveryController(typeKey) {
       if (f && data[f.key] === undefined) data[f.key] = def.sized ? sized(val, f) : val;
     }
     if (!Object.keys(data).length) throw bad('That page has no fields with a recognised role (name, IP, MAC, ...) to fill in. Assign roles to fields in the page designer.');
-    const row = await createFromData(page, data, req.user);
+    // Two clicks, or two users, must not both add it: the VM (and the asset tag, which is only checked before it is inserted) is locked for the transaction, and the
+    // check is repeated under the lock, so the second request answers 409 instead of creating a duplicate.
+    const tag = String(values.asset_tag ?? '').trim();
+    const row = await createFromData(page, data, req.user, { lock: [`vm:${typeKey}:${v.id}`, ...(tag ? [`tag:${tag.toLowerCase()}`] : [])], before: async (c) => assertNotInInventory(await loadInventoryIndex(c)) });
     audit(req, 'create', `page:${page.slug}`, row.id, { name: values.vm_name, from: typeKey });
     teams.notify('asset_created', { title: `New record: ${values.vm_name}`, status: 'good',
       facts: [['Page', page.title], ['Source', `${typeKey} discovery`], ['IP', values.ip_address], ['MAC', values.mac_address], ['By', req.user.email]] });
