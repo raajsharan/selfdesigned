@@ -1,77 +1,112 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Spin, Table } from 'antd';
+// Home: the page the app opens on. A banner with the headline figures, what needs attention, a tile for every page the user may open
+// (with a live figure where there is one), then the shape of the estate and the latest activity. All figures come from GET /api/dashboard,
+// which only counts what the signed-in user may open; the tiles come from the same permissions as the sidebar menu.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Alert, App, Button, Input, Spin, Table } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import api from '../api/client';
+import api, { errMsg } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
-import { Attention, BarList, COLORS, Donut, Grid, Hero, Kpi, Kpis, PALETTE, Panel, Section, StackBar, int, pct } from '../components/dashkit';
+import { usePages } from '../context/PagesContext';
+import { orderedGroups, rankFrom } from '../nav';
+import { Attention, BarList, COLORS, Donut, Grid, Hero, PALETTE, Panel, Section, StackBar } from '../components/dashkit';
+import Launchpad from './Dashboard/Launchpad';
+import { STALE_DAYS, buildGroups, firstName, fmt, greeting, summarize, tileCount } from './Dashboard/model';
 
-const PLATFORMS = [['vmware', 'VMware', '/vmware'], ['proxmox', 'Proxmox', '/proxmox'], ['hyperv', 'Windows Hypervisor', '/hyperv']];
-const STALE_DAYS = 3;   // a discovery that has not finished for this long is worth a look
 const MIG_COLOR = { Migrated: COLORS.lav, Pending: COLORS.gry, 'In Progress': COLORS.tan, Blocked: PALETTE[3] };
 
 export default function Dashboard() {
-  const [d, setD] = useState(null);
-  useEffect(() => { api.get('/dashboard').then((r) => setD(r.data)); }, []);
-  return d ? <DashboardView d={d} /> : <div className="page"><Spin /></div>;
+  const { message } = App.useApp();
+  const [d, setD] = useState(null); const [err, setErr] = useState(''); const [loading, setLoading] = useState(false); const [at, setAt] = useState(null);
+  const [order, setOrder] = useState([]);
+  const seq = useRef(0);        // only the newest request may change the screen
+  const hasData = useRef(false);   // a failed refresh keeps the figures on screen and says so; a failed first load shows the error instead
+
+  const load = useCallback(() => {
+    const n = ++seq.current; setLoading(true);
+    return api.get('/dashboard')
+      .then((r) => { if (n === seq.current) { hasData.current = true; setD(r.data); setErr(''); setAt(new Date()); } })
+      .catch((e) => { if (n === seq.current) { setErr(errMsg(e)); if (hasData.current) message.error(`Could not refresh: ${errMsg(e)}`); } })
+      .finally(() => { if (n === seq.current) setLoading(false); });
+  }, [message]);
+  useEffect(() => { load(); api.get('/nav-order').then((r) => setOrder(r.data)).catch(() => {}); }, [load]);
+
+  if (!d) return err
+    ? <div className="page"><Alert type="error" showIcon message="Could not load the dashboard" description={err} action={<Button size="small" onClick={load} loading={loading}>Try again</Button>} /></div>
+    : <div className="page"><Spin /></div>;
+  return <Home d={d} order={order} at={at} loading={loading} onRefresh={load} />;
 }
 
-export function DashboardView({ d }) {
-  const { has } = useAuth(); const nav = useNavigate(); const { app_name, logo_data_url } = useBranding();
+function Home({ d, order, at, loading, onRefresh }) {
+  const { user, pages, has } = useAuth(); const { app_name, logo_data_url } = useBranding(); const { pages: designed } = usePages();
+  const [q, setQ] = useState('');
+  const s = useMemo(() => summarize(d), [d]);
 
-  const live = d.inventories.reduce((s, i) => s + i.active, 0); const decom = d.inventories.reduce((s, i) => s + i.decommissioned, 0);
-  const disc = d.discovery; const servers = PLATFORMS.map(([k, label, path]) => ({ k, label, path, vms: disc[k] || 0, ...(disc.servers[k] || {}) }));
-  const discovered = servers.reduce((s, p) => s + p.vms, 0); const serverTotal = servers.reduce((s, p) => s + (p.total || 0), 0);
-  const withErrors = servers.reduce((s, p) => s + (p.with_errors || 0), 0); const disabled = servers.reduce((s, p) => s + ((p.total || 0) - (p.enabled || 0)), 0);
-  const stale = servers.filter((p) => p.enabled && (!p.last_discovery_at || dayjs().diff(dayjs(p.last_discovery_at), 'day') >= STALE_DAYS));
-  const m = d.migration; const left = Math.max(0, (m.total || 0) - (m.migrated || 0));
-  const goto = (path, key) => (key && !has(key) ? undefined : () => nav(path));
+  // Same pages and order as the sidebar: the built-in ones the user may open, and the designed ones (named in the Page Designer).
+  const groups = useMemo(() => orderedGroups(pages, order), [pages, order]);
+  const designedSorted = useMemo(() => { const rank = rankFrom(order); return [...designed].sort((a, b) => rank(`page:${a.slug}`) - rank(`page:${b.slug}`)); }, [designed, order]);
+  const all = useMemo(() => buildGroups({ groups, designed: designedSorted, d }), [groups, designedSorted, d]);
+  const shown = useMemo(() => (q.trim() ? buildGroups({ groups, designed: designedSorted, d, query: q }) : all), [q, groups, designedSorted, d, all]);
+  const total = tileCount(all);
+
+  const name = firstName(user);
+  const m = d.migration || {};
+  const ribbon = [
+    { value: fmt(s.live), label: 'live records' },
+    ...(s.decom ? [{ value: fmt(s.decom), label: 'decommissioned' }] : []),
+    ...(s.discovered || s.serverTotal ? [{ value: fmt(s.discovered), label: 'VMs discovered' }] : []),
+    ...(s.migrationTotal ? [{ value: `${Math.round((100 * s.migrated) / s.migrationTotal)}%`, label: 'VMs migrated' }] : []),
+    { value: fmt(s.attention), label: s.attention === 1 ? 'thing needs attention' : 'things need attention' },
+  ];
 
   return (
     <div className="page dx">
-      <Hero title="Estate overview" logo={logo_data_url} asof={`${app_name}. Where the estate stands right now.`}>
-        <b>{int(live)}</b> live records on <b>{int(d.inventories.length)}</b> inventory pages{decom ? <>, with <b>{int(decom)}</b> decommissioned</> : null}.
-        {discovered ? <> Discovery sees <b>{int(discovered)}</b> VMs on <b>{int(serverTotal)}</b> servers.</> : null}
-        {m.total ? <> VM migration is <b>{pct(m.migrated, m.total)}</b> done.</> : null}
+      <Hero title={`${greeting()}${name ? `, ${name}` : ''}`} logo={logo_data_url} ribbon={ribbon}
+        asof={<>{app_name}. {at ? `Updated ${dayjs(at).format('HH:mm')}. ` : ''}<button type="button" className="hm-link" onClick={onRefresh} disabled={loading}>{loading ? 'Refreshing...' : 'Refresh'}</button></>}>
+        <b>{fmt(s.live)}</b> live records on <b>{fmt(s.inventoryPages)}</b> inventory {s.inventoryPages === 1 ? 'page' : 'pages'}
+        {s.discovered ? <>. Discovery sees <b>{fmt(s.discovered)}</b> VMs on <b>{fmt(s.serverTotal)}</b> servers</> : null}
+        {s.migrationTotal ? <>. VM migration is <b>{fmt(Math.round((100 * s.migrated) / s.migrationTotal))}%</b> done</> : null}.
+        {' '}{s.attention ? <>Worth a look: <b>{fmt(s.attention)}</b> below.</> : 'Nothing needs attention.'}
       </Hero>
-      {!d.inventories.length && <div className="dx-card" style={{ marginTop: 16 }}><b>No pages yet</b><p style={{ margin: '6px 0 0', color: 'var(--muted)' }}>Nothing is built in: you design the pages that hold your data. {has('admin-pages') ? <Link to="/admin/pages">Open the Page Designer</Link> : 'Ask an administrator to set them up.'}</p></div>}
-
-      <Section title="Estate at a glance">
-        <Kpis>
-          {d.inventories.map((i) => <Kpi key={i.key} value={int(i.active)} label={i.label} note={i.decommissioned ? `${int(i.decommissioned)} decommissioned` : 'Live records'} onClick={() => nav(`/p/${i.key}`)} />)}
-          {servers.filter((p) => p.vms || p.total).map((p) => <Kpi key={p.k} tone="ok" value={int(p.vms)} label={`${p.label} VMs discovered`} note={`${int(p.total || 0)} servers`} onClick={goto(p.path, p.k)} />)}
-          {m.total > 0 && <Kpi tone="warn" value={pct(m.migrated, m.total)} label="VM migration" note={`${int(m.migrated)} of ${int(m.total)} VMs migrated`} onClick={goto('/migration', 'migration')} />}
-        </Kpis>
-      </Section>
+      {!d.inventories.length && !designed.length && has('admin-pages') && (
+        <div className="dx-card" style={{ marginTop: 16 }}><b>No pages yet</b><p style={{ margin: '6px 0 0', color: 'var(--muted)' }}>Nothing is built in: you design the pages that hold your data. <Link to="/admin/pages">Open the Page Designer</Link></p></div>
+      )}
 
       <Section title="Worth a look">
-        <Attention items={[
-          { title: 'Discovery errors', show: withErrors > 0, body: <><b>{int(withErrors)}</b> of <b>{int(serverTotal)}</b> discovery servers reported an error on their last run. Open the Servers tab of the VMware, Proxmox or Windows Hypervisor page.</> },
-          { title: 'Servers switched off', show: disabled > 0, body: <><b>{int(disabled)}</b> discovery servers are disabled, usually because their login is missing. They are not being discovered.</> },
-          { title: 'Discovery is behind', show: stale.length > 0, body: <>{stale.map((p) => p.label).join(', ')}: no discovery has finished in the last <b>{STALE_DAYS}</b> days, so those VM lists may be out of date.</> },
-          { title: 'Decommissioned assets', show: decom > 0, body: <><b>{int(decom)}</b> assets are decommissioned and kept for the record. Their tags and IP addresses are free again.</> },
-          { title: 'Migration left', show: left > 0, body: <><b>{int(left)}</b> of <b>{int(m.total)}</b> VMs still have to be migrated.</> },
-        ]} />
+        {s.attention === 0 ? <div className="dx-card hm-allclear">Nothing needs attention right now.</div> : (
+          <Attention items={[
+            { title: 'Discovery errors', show: s.withErrors > 0, body: <><b>{fmt(s.withErrors)}</b> of <b>{fmt(s.serverTotal)}</b> discovery servers reported an error on their last run. Open the Servers tab of the VMware, Proxmox or Windows Hypervisor page.</> },
+            { title: 'Servers switched off', show: s.disabled > 0, body: <><b>{fmt(s.disabled)}</b> discovery servers are disabled, usually because their login is missing. They are not being discovered.</> },
+            { title: 'Discovery is behind', show: s.stale.length > 0, body: <>{s.stale.map((p) => p.label).join(', ')}: no discovery has finished in the last <b>{STALE_DAYS}</b> days, so those VM lists may be out of date.</> },
+          ]} />
+        )}
       </Section>
 
-      <Section title="Composition">
+      <div className="hm-head">
+        <h2 className="dx-h2">Go to</h2>
+        <Input className="hm-find" allowClear prefix={<SearchOutlined />} placeholder="Filter pages" aria-label="Filter pages" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      {q.trim() ? <p className="hm-count" role="status">Showing <b>{tileCount(shown)}</b> of <b>{total}</b> pages</p> : null}
+      <Launchpad groups={shown} empty={q.trim() ? 'No page matches that. Clear the filter to see them all.' : 'No pages are assigned to your account yet. Ask an administrator.'} />
+
+      {(s.live > 0 || s.discovered > 0 || s.migrationTotal > 0) && <Section title="The estate" lede="Live records on the pages you can open, and what discovery and migration have found.">
         <Grid>
           <Panel title="Operating systems" note="Live records, all pages you can open"><Donut parts={(d.spread.os || []).map((r) => ({ label: r.name, value: r.n }))} /></Panel>
           <Panel title="Status" note="Live records by server status"><StackBar parts={(d.spread.status || []).map((r) => ({ label: r.name, value: r.n }))} /></Panel>
           <Panel title="Departments" note="Live records per department"><BarList rows={d.spread.department} unit="records" /></Panel>
           <Panel title="Locations" note="Live records per location"><BarList rows={d.spread.location} unit="records" /></Panel>
           <Panel title="Records per page" note="Live records on each inventory page"><BarList rows={d.inventories.map((i) => ({ name: i.label, n: i.active }))} unit="records" /></Panel>
-          <Panel title="Discovered VMs" note="VMs found by each discovery"><StackBar parts={servers.map((p, i) => ({ label: p.label, value: p.vms, color: [COLORS.lav, COLORS.tan, COLORS.gry][i] }))} empty="No VMs discovered yet." /></Panel>
-          {m.total > 0 && <Panel title="VM migration" note="All projects"><StackBar parts={(m.by_status || []).map((r, i) => ({ label: r.name, value: r.n, color: MIG_COLOR[r.name] || PALETTE[(4 + i) % PALETTE.length] }))} /></Panel>}
-          {has('tenable') && <Panel title="Tenable data" note="The current vulnerability import"><p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>{d.tenable ? `${int(d.tenable.row_count)} assets imported ${dayjs(d.tenable.imported_at).format('D MMM YYYY, HH:mm')}` : 'No Tenable import yet. Import a file on the Tenable Report page.'}</p></Panel>}
+          <Panel title="Discovered VMs" note="VMs found by each discovery"><StackBar parts={s.platforms.map((p, i) => ({ label: p.label, value: p.vms, color: [COLORS.lav, COLORS.tan, COLORS.gry][i] }))} empty="No VMs discovered yet." /></Panel>
+          {s.migrationTotal > 0 && <Panel title="VM migration" note="All projects"><StackBar parts={(m.by_status || []).map((r, i) => ({ label: r.name, value: r.n, color: MIG_COLOR[r.name] || PALETTE[(4 + i) % PALETTE.length] }))} /></Panel>}
         </Grid>
-      </Section>
+      </Section>}
 
       {d.recent.length > 0 && (
         <Section title="Recent activity">
           <div className="dx-card">
-            <Table size="small" rowKey="id" pagination={false} dataSource={d.recent}
+            <Table size="small" rowKey="id" pagination={false} dataSource={d.recent} scroll={{ x: 'max-content' }}
               columns={[{ title: 'When', dataIndex: 'created_at', render: (v) => dayjs(v).format('D MMM HH:mm'), width: 130 }, { title: 'User', dataIndex: 'user_email' }, { title: 'Action', dataIndex: 'action' }, { title: 'On', render: (_, r) => `${r.entity || ''}${r.entity_id ? ` #${r.entity_id}` : ''}` }]} />
           </div>
         </Section>
