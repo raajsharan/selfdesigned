@@ -54,8 +54,14 @@ const isEsxiRecord = (r) => { const os = reg.osTypeOf(r, r); const ver = reg.osV
  * order) or null; `esxi` lists the ESXi records of the Virtual Env. Records page(s).
  */
 async function loadHostRecords(user) {
-  const recs = (await db.query(`SELECT r.id, p.slug, p.title, p.config, r.data, r.os_type, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
-    WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE ORDER BY r.id`)).rows.filter((r) => user.pages.has(pageKey(r.slug))).sort((a, b) => (isVenv(a) ? 1 : 0) - (isVenv(b) ? 1 : 0));   // the Virtual Env. ones last: they overwrite in the maps
+  // The config of a page (every field with its options and hints, the form and table design) can be tens of kilobytes and is the same for all the records of the page:
+  // it is read once per page and attached to each record here, instead of being repeated in the row of every record (3,000 records x 20 KB = 60 MB per call).
+  const pages = (await db.query('SELECT id, slug, title, config FROM inventory_pages')).rows.filter((p) => user.pages.has(pageKey(p.slug)));
+  const pageOf = new Map(pages.map((p) => [p.id, p]));
+  const rows = pages.length ? (await db.query(`SELECT r.id, r.page_id, r.data, r.os_type, r.hostname, r.vm_name, r.ip_address, r.department, r.location, r.asset_owner FROM inventory_records r
+    WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE AND r.page_id = ANY($1) ORDER BY r.id`, [pages.map((p) => p.id)])).rows : [];
+  const recs = rows.map(({ page_id: pageId, ...r }) => { const p = pageOf.get(pageId); return { id: r.id, slug: p.slug, title: p.title, config: p.config, ...r }; })
+    .sort((a, b) => (isVenv(a) ? 1 : 0) - (isVenv(b) ? 1 : 0));   // the Virtual Env. ones last: they overwrite in the maps
   const index = () => ({ name: new Map(), short: new Map(), ip: new Map(), any: new Map() });
   const V = index(); const O = index();   // Virtual Env. Records / every other page
   for (const r of recs) {
