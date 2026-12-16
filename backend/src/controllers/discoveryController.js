@@ -125,8 +125,9 @@ module.exports = function buildDiscoveryController(typeKey) {
     const { rows } = await db.query(`SELECT * FROM (${T.view}) t WHERE ${sql} ORDER BY lower(name) LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, p);
     const idx = await loadInventoryIndex();
     res.json({ rows: rows.map((v) => {
-      const cl = classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx); const seen = cl.status !== 'not_in_inventory' ? redact(cl, req.user) : null;
-      return { ...v, in_inventory: cl.status !== 'not_in_inventory', inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null };
+      const cl = classify({ name: v.name, hostname: v.guest_hostname, ip: v.ip_address, macs: v.mac_addresses }, idx); const seen = cl.status !== 'not_in_inventory' ? redact(cl, req.user) : null;
+      return { ...v, in_inventory: cl.status !== 'not_in_inventory', inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
+        inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null };
     }), total, page, pageSize });
   };
 
@@ -145,8 +146,8 @@ module.exports = function buildDiscoveryController(typeKey) {
     const [totals] = await q(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_off)::int AS off, COUNT(*) FILTER (WHERE is_missing)::int AS missing,
       COUNT(*) FILTER (WHERE snapshot_count > 0)::int AS with_snapshots, COALESCE(SUM(cpu_count),0)::int AS cpus, COALESCE(SUM(memory_mb),0)::bigint AS memory_mb FROM (${T.view}) t`);
     const idx = await loadInventoryIndex();
-    const all = await q(`SELECT name, ip_address, mac_addresses FROM (${T.view}) t WHERE NOT is_template`);
-    const notIn = all.filter((v) => classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx).status === 'not_in_inventory').length;
+    const all = await q(`SELECT name, guest_hostname, ip_address, mac_addresses FROM (${T.view}) t WHERE NOT is_template`);
+    const notIn = all.filter((v) => classify({ name: v.name, hostname: v.guest_hostname, ip: v.ip_address, macs: v.mac_addresses }, idx).status === 'not_in_inventory').length;
     // Size, snapshots and power per group: the same columns for servers, hosts and clusters, so the page can rank them by any of them.
     const sums = 'COUNT(*)::int AS n, COALESCE(SUM(cpu_count),0)::int AS cpus, ROUND(COALESCE(SUM(memory_mb),0) / 1024.0)::int AS memory_gb, COUNT(*) FILTER (WHERE snapshot_count > 0)::int AS with_snapshots, COUNT(*) FILTER (WHERE is_off)::int AS off';
     const [srv] = await q(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE enabled)::int AS enabled, COUNT(*) FILTER (WHERE last_error IS NOT NULL)::int AS with_errors, MAX(last_discovery_at) AS last_discovery_at FROM ${T.serversTable}`);
@@ -163,7 +164,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     const { rows } = await db.query(`SELECT * FROM (${T.view}) t WHERE NOT is_template ORDER BY lower(name)`);
     const out = []; const summary = { in_sync: 0, drift: 0, not_in_inventory: 0 };
     for (const v of rows) {
-      const c = redact(classify({ name: v.name, ip: v.ip_address, macs: v.mac_addresses }, idx), req.user);
+      const c = redact(classify({ name: v.name, hostname: v.guest_hostname, ip: v.ip_address, macs: v.mac_addresses }, idx), req.user);
       summary[c.status] += 1;
       if (c.status !== 'in_sync' || req.query.all === '1') out.push({ id: v.id, name: v.name, ip_address: v.ip_address, mac_addresses: v.mac_addresses, server_name: v.server_name, os: v.os, ...c });
     }
@@ -279,10 +280,11 @@ module.exports = function buildDiscoveryController(typeKey) {
     const out = rows.map((v) => {
       let ip = v.ip_address || null; let source = v.ip_source === 'mac_mapping' ? 'mac_mapping' : ip ? 'discovered' : null; let pending = false;
       if (!ip) { const hit = (v.mac_addresses || []).map((m) => map.get(mk(m))).find(Boolean); if (hit) { ip = hit.ip; source = 'mac_mapping'; pending = true; } }
-      const cl = classify({ name: v.name, ip, macs: v.mac_addresses }, idx); const in_inventory = cl.status !== 'not_in_inventory';
+      const cl = classify({ name: v.name, hostname: v.guest_hostname, ip, macs: v.mac_addresses }, idx); const in_inventory = cl.status !== 'not_in_inventory';
       const seen = in_inventory ? redact(cl, req.user) : null;   // where it was found (not shown for a page the user cannot open)
       const hi = hostInfo(v);
-      return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? cl.matched_by : null,
+      return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
+        inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null,
         ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
         host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
@@ -349,7 +351,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     if (!req.user.pages.has(pageKey(page.slug))) throw forbidden('You do not have access to that page');
     const mac = o.mac_address || (v.mac_addresses || [])[0];
     const idx = await loadInventoryIndex();
-    const hit = classify({ name: v.name, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
+    const hit = classify({ name: v.name, hostname: v.guest_hostname, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
     if (hit.status !== 'not_in_inventory') {
       const seen = redact(hit, req.user);
       throw conflict(seen.asset.restricted ? 'Already in inventory (on a page you cannot open)' : `Already in inventory (${hit.asset.source} #${hit.asset.id}, matched by ${hit.matched_by})`);

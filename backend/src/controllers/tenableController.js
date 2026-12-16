@@ -41,7 +41,7 @@ exports.report = async (req, res) => {
     else notIn.push(a);
   }
   // Tenable-only is only meaningful against the whole estate, so it ignores the source filter.
-  const allInvHit = (a) => (idx.byMac.has(macKey(a.mac_address)) || (a.ip_address && idx.byIp.has(a.ip_address)) || idx.byName.has(short(a.hostname)));
+  const allInvHit = (a) => (idx.byMac.has(macKey(a.mac_address)) || (a.ip_address && idx.byIp.has(a.ip_address)) || idx.byName.has(short(a.hostname)) || idx.byBare.has(short(a.hostname)));
   const tenableOnly = source ? [] : t.filter((a) => !matchedTenable.has(a.id) && !allInvHit(a)).map(({ raw, ...r }) => r);
   const mapAsset = (a) => ({ source: a.source, id: a.id, name: a.vm_name || a.hostname, hostname: a.hostname, ip_address: a.ip_address, mac_address: a.mac_address, os_type: a.os_type, asset_tag: a.asset_tag, department: a.department, tenable: a.tenable });
   res.json({ import: cur || null, stats: { matched: matched.length, not_in_tenable: notIn.length, tenable_only: tenableOnly.length, inventory_total: inv.length, tenable_total: t.length,

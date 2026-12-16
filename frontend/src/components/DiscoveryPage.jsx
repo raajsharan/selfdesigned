@@ -37,7 +37,8 @@ function InvTag({ r }) {
   const { pages } = usePages();
   const title = r.inventory_page ? (pages.find((p) => p.slug === r.inventory_page) || {}).title || r.inventory_page : null;
   const by = { mac: 'MAC address', ip: 'IP address', name: 'name' }[r.inventory_by];
-  return <Tooltip title={title ? `Found on "${title}"${by ? `, matched by ${by}` : ''}` : 'Found on a page you cannot open'}><Tag color="green" style={{ cursor: 'help' }}>In inventory</Tag></Tooltip>;
+  const rec = r.inventory_name || r.inventory_ip ? ` as "${[r.inventory_name, r.inventory_ip && `(${r.inventory_ip})`].filter(Boolean).join(' ')}"` : '';   // the record it was matched to, so a wrong match can be seen
+  return <Tooltip title={title ? `Found on "${title}"${rec}${by ? `, matched by ${by}` : ''}` : 'Found on a page you cannot open'}><Tag color="green" style={{ cursor: 'help' }}>In inventory</Tag></Tooltip>;
 }
 const stateTag = (s) => <Tag color={/on|run/i.test(s || '') && !/off/i.test(s || '') ? 'green' : /off|stop/i.test(s || '') ? 'default' : 'blue'}>{(s || 'unknown').replace('POWERED_', '').toLowerCase()}</Tag>;
 

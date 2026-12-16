@@ -132,8 +132,8 @@ exports.dataHealth = async (req, res) => {
 exports.reconcile = async (req, res) => {
   const idx = await loadInventoryIndex();
   const vms = [
-    ...(await db.query('SELECT id, name, ip_address AS ip, mac_addresses AS macs, power_state FROM vmware_vms')).rows.map((v) => ({ ...v, discovery: 'vmware' })),
-    ...(await db.query("SELECT id, name, ip_address AS ip, mac_addresses AS macs, status AS power_state FROM proxmox_vms WHERE NOT is_template")).rows.map((v) => ({ ...v, discovery: 'proxmox' })),
+    ...(await db.query('SELECT id, name, guest_hostname AS hostname, ip_address AS ip, mac_addresses AS macs, power_state FROM vmware_vms')).rows.map((v) => ({ ...v, discovery: 'vmware' })),
+    ...(await db.query("SELECT id, name, guest_hostname AS hostname, ip_address AS ip, mac_addresses AS macs, status AS power_state FROM proxmox_vms WHERE NOT is_template")).rows.map((v) => ({ ...v, discovery: 'proxmox' })),
   ];
   const not_in_inventory = []; const drift = []; const matchedIds = new Set();
   for (const vm of vms) {
