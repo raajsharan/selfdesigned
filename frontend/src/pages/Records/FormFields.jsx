@@ -60,11 +60,18 @@ function Control({ f, dropdowns, disabled, extra, ...p }) {
 const MAC_RULE = { pattern: /^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/, message: 'Use 6 pairs of hex digits, e.g. AA:BB:CC:DD:EE:FF' };
 
 /**
+ * The key of the field that holds the record's OWN IP address: the one with the "IP address" role or, on a page that has none, its first IP-type field (the rule the server
+ * uses to fill the record's IP address, pageService.promote). Only this IP must be unique across the inventory. Any other IP field (Hosted IP, iDRAC IP, gateway ...) may repeat.
+ */
+export const ownIpKey = (config) => { const fs = config.fields || []; return (fs.find((x) => x.role === 'ip') || fs.find((x) => x.type === 'ip' && !x.role) || {}).key; };
+
+/**
  * Renders the designed form layout. Used for the real editor and for the live preview in the designer
  * (with `disabled`). `secretKeys` = password fields that already hold a value.
  */
 export default function FormFields({ config, dropdowns = {}, form, disabled = false, secretKeys = [], renderAfter, cards = false, slug, recordId }) {
   const fields = Object.fromEntries((config.fields || []).map((f) => [f.key, f]));
+  const ipKey = ownIpKey(config);
   const sections = config.form?.sections || [];
   if (!sections.length) return <div style={{ color: 'var(--muted-2)', padding: 12 }}>This page has no form layout yet.</div>;
   return (
@@ -87,8 +94,8 @@ export default function FormFields({ config, dropdowns = {}, form, disabled = fa
                     const rules = [];
                     if (f.required && f.type !== 'boolean' && !(f.type === 'password' && secretKeys.includes(f.key))) rules.push({ required: true, message: `${f.label} is required` });
                     if (f.role === 'mac' || f.type === 'mac') rules.push(MAC_RULE);
-                    if (f.type === 'ip' || f.role === 'ip') {
-                      // Inventory-wide: an IP address may be on only one active record, on any page.
+                    if (f.key === ipKey) {
+                      // Inventory-wide: the record's IP address may be on only one active record, on any page. Other IP fields (Hosted IP ...) are not checked.
                       if (slug && !disabled) rules.push({ validator: async (_, v) => {
                         const ip = String(v || '').replace(/[\s\u200b\ufeff]+/g, '');
                         if (!ip) return;
