@@ -3,7 +3,7 @@ const path = require('path');
 const db = require('../config/db');
 const { getSetting, setSetting } = require('../services/settingsService');
 
-const SQL_FILES = ['schema.sql', 'vmware_schema.sql', 'proxmox_schema.sql', 'tenable_schema.sql', 'vmware_asset_edits.sql', 'endpoint_central_schema.sql', 'hyperv_schema.sql', 'weekly_pivot_schema.sql'];
+const SQL_FILES = ['schema.sql', 'vmware_schema.sql', 'proxmox_schema.sql', 'tenable_schema.sql', 'vmware_asset_edits.sql', 'endpoint_central_schema.sql', 'hyperv_schema.sql', 'weekly_pivot_schema.sql', 'weekly_status_schema.sql'];
 
 const DEFAULT_DROPDOWNS = {
   server_status:  ['Active', 'Inactive', 'Under Maintenance', 'NA', 'Not in Scope'],
@@ -81,6 +81,11 @@ async function ensureSchema() {
         (SELECT jsonb_agg(CASE WHEN f->>'role' = 'ip' AND f->>'type' = 'text' THEN jsonb_set(f, '{type}', '"ip"') ELSE f END) FROM jsonb_array_elements(config->'fields') f))
       WHERE jsonb_typeof(config->'fields') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(config->'fields') f WHERE f->>'role' = 'ip' AND f->>'type' = 'text')`);
     await setSetting('migrated_ip_field_type', { done: true });
+  }
+  // The 15 starter sections of the Weekly Status Report, seeded once so a section the team deleted stays deleted (and the manual ones start empty on purpose).
+  if (!(await getSetting('seeded_weekly_status_sections', {})).done) {
+    await require('../services/weeklyStatus').seedDefaultSections();
+    await setSetting('seeded_weekly_status_sections', { done: true });
   }
   console.log('[schema] up to date');
 }

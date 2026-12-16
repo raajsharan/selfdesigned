@@ -18,6 +18,8 @@
     "test:record-import": "node --test --test-concurrency=1 test/record-import.test.js",
     "test:asset-transfer": "node --test --test-concurrency=1 test/asset-transfer.test.js",
     "test:weekly-pivot": "node --test --test-concurrency=1 test/weekly-pivot.test.js",
+    "test:weekly-status": "node --test --test-concurrency=1 test/weekly-status.test.js",
+    "test:weekly-status-pure": "node --test test/weekly-status-pure.test.js",
     "test:match": "node --test test/inventory-match.test.js"
   },
   "dependencies": {

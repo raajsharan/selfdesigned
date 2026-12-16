@@ -71,6 +71,7 @@ const PORT = parseInt(process.env.PORT, 10) || 4000;
   require('./src/services/ecGroupService').scheduler.start();
   require('./src/services/backupService').startScheduler();
   require('./src/services/discoveryRegistrationService').startAutoRegister();
+  require('./src/services/weeklyStatus').startScheduler();   // saves the Weekly Status Report every week (settings: Weekly Report > Update Weekly Status)
   const server = app.listen(PORT, () => console.log(`[server] listening on :${PORT} (${isProd ? 'production' : 'development'})`));
   const stop = () => { server.close(() => db.pool.end().then(() => process.exit(0))); setTimeout(() => process.exit(1), 10000).unref(); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);

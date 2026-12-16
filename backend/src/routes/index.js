@@ -49,6 +49,7 @@ api.use('/report-builder', require('./reportBuilderRoutes'));
 api.use('/record-import', require('./recordImportRoutes'));
 api.use('/asset-transfer', require('./assetTransferRoutes'));
 api.use('/reports/weekly-pivot', require('./weeklyPivotRoutes'));
+api.use('/reports/weekly-status', require('./weeklyStatusRoutes'));
 
 // ---- lifecycle
 api.get('/decommissioned', auth, requirePageAccess('decommissioned'), h(life.decommissionedList));
