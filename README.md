@@ -52,18 +52,6 @@ Changing a field's meaning later re-maps existing records automatically. Field *
 * **Records open in popups**: *Add / Edit record* is a modal over the same page, with a Sections sidebar that jumps to each card, a footer that shows unsaved changes (Save is disabled until something changes; Ctrl+S saves), a *Valid IPv4* tick on IP fields and, under the Asset tag field, the department's tag range with a **Use next free tag** link; choosing a department fills the Asset tag with that department's next free tag automatically. Clicking a record's **name** (or the eye icon) opens the detail popup: a header with status, *Edit*, copy-link and a ⋯ menu (edit, decommission, recycle bin); **Details** (summary strip for IP, hostname, asset tag, owner and location, then the page's form sections as cards with empty fields collapsed and a password reveal / copy, permission-gated and audited), **Activity** (the record's audit trail) and **Integrations** (matches on IP or name in VMware, Proxmox, Tenable and the Nessus agent flag, only for sources the user may open); *Previous / Next* step through the rows of the current table page.
 * **My profile** (`/profile`, user menu → *My profile*, available to every signed-in user) is the Account Settings page: **General** (user name, name, email, company, profile photo up to 800 kB, cropped and shrunk to 256 px in the browser), **Change Password**, **Info** (job title, phone, location, about) and **Notifications** (switches, stored for future use; nothing sends email yet). The header shows the photo and a clock with the date. API: `PUT /api/auth/me/profile` changes only the sections sent; user name and email must be unique.
 
-### Home dashboard
-
-The page the app opens on (`/`, page key `dashboard`; Viewers have it). It is a launchpad with the headline figures on top:
-
-* **Banner**: a greeting, the headline numbers (live records, decommissioned, VMs discovered, VMs migrated, things that need attention), the time of the last update and a **Refresh** link.
-* **Worth a look**: discovery servers that reported an error, servers that are switched off, and platforms with no finished discovery for 3 days. When there is nothing, it says so.
-* **Go to**: a tile for every page the signed-in user may open, in the sidebar's order: the pages designed in the Page Designer first (**Your inventories**, with their live record counts and own description), then the built-in groups. A tile shows a live figure where one exists (records, discovered VMs, migration percentage, Tenable assets) and an orange edge when a discovery needs a look. The **Filter pages** box matches the name, the description or the group.
-* **The estate**: charts of the live records by operating system, status, department and location, records per page, discovered VMs and migration progress. **Recent activity** (the audit log) is shown only to users who may open Audit Logs.
-* Every figure comes from `GET /api/dashboard` and counts only what the user may open; a tile exists only for a page the user may open.
-
-**You add a coded page** (a new entry in `nav.js`): it gets a tile by itself. Give it a one-line description in `DESC` in `frontend/src/pages/Dashboard/model.js` (without one the tile just has no description). Pages designed in the Page Designer need nothing. Test (pure functions, no browser or database): `node --test frontend/src/pages/Dashboard/model.test.mjs`.
-
 ### Access to designed pages
 
 Each page gets a permission key `page:<address>`. Admin, Asset Manager and Viewer roles can open every page (Viewer read-only); custom roles and per-user overrides can allow or block individual pages. A view page only shows rows from source pages the signed-in user may open.
