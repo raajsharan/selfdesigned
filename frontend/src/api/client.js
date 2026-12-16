@@ -48,6 +48,9 @@ api.interceptors.response.use((r) => r, async (err) => {
   return Promise.reject(err);
 });
 
+/** True when a failed start-up check of the saved token (GET /auth/me) says nothing against the token: a busy server, a database blip, a gateway page, a network error. Only a 401 or 403 ends the session. */
+export const keepsSession = (err) => { const s = err?.response?.status; return s !== 401 && s !== 403; };
+
 const BUSY = 'The server is busy or restarting. Please try again in a moment.';
 /** Human-readable message from an API error. A 500 carries a reference (`ref`): it is shown so the error can be found in the server log. */
 export const errMsg = (e) => {

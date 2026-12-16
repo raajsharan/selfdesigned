@@ -51,7 +51,7 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
     // The row already knows the basics; the server adds the host, OS version, department and location.
     form.setFieldsValue({ page, vm_name: vm.name, hostname: vm.name, ip_address: vm.ip_address, mac_address: (vm.mac_addresses || [])[0], server_status: vm.is_off ? 'Inactive' : 'Active' });
     loadDefaults();
-    return () => { defReq.current += 1; };   // closing the dialog (or another VM) drops the answer that is still on its way
+    return () => { defReq.current += 1; tagReq.current += 1; };   // closing the dialog (or another VM) drops the answers (defaults, next free tag) that are still on their way
   }, [open, vm, form, targets, loadDefaults]);
 
   const opts = (k) => (dd[k] || []).map((v) => ({ value: v, label: v }));
@@ -85,9 +85,10 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
       try { await api.post(`/${type}/vms/${vm.id}/add-to-inventory`, v); message.success('Added'); onDone(); } catch (e) { message.error(errMsg(e)); } finally { setBusy(false); }
     } finally { submitting.current = false; }
   };
+  // While the details of the VM could not be loaded the form has only "Add to page": saving it would create a nearly empty record, so "Try again" comes first.
   const row = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' };
   return (
-    <Modal open={open} onCancel={onClose} onOk={submit} confirmLoading={busy} okButtonProps={{ disabled: !targets.length || loading }} okText="Add record" title={`Add ${vm?.name || ''} to a page`} destroyOnClose width={720}>
+    <Modal open={open} onCancel={onClose} onOk={submit} confirmLoading={busy} okButtonProps={{ disabled: !targets.length || loading || !!loadErr }} okText="Add record" title={`Add ${vm?.name || ''} to a page`} destroyOnClose width={720}>
       {!targets.length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="There is no page to add it to yet" description={<>Create a records page in the <Link to="/admin/pages">Page Designer</Link> first.</>} />}
       {vm && !(vm.mac_addresses || []).length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="No MAC address was discovered for this VM" description="If the chosen page requires one, enter it below." />}
       {loadErr && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="The details of this VM could not be loaded" description={loadErr}

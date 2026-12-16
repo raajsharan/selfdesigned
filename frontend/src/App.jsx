@@ -1,6 +1,6 @@
 import { lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { Result, Spin } from 'antd';
+import { Button, Result, Spin } from 'antd';
 import { useAuth } from './context/AuthContext';
 import AppLayout from './components/Layout/AppLayout';
 import Login from './pages/Login';
@@ -65,13 +65,15 @@ const ROUTES = {
 };
 
 export default function App() {
-  const { user, loading, pages, locked } = useAuth();
+  const { user, loading, pages, locked, unavailable, retrySession } = useAuth();
   if (locked) return <LockScreen />;
-  return <PagesProvider><Routing user={user} loading={loading} pages={pages} /></PagesProvider>;
+  return <PagesProvider><Routing user={user} loading={loading} pages={pages} unavailable={unavailable} retry={retrySession} /></PagesProvider>;
 }
 
-function Routing({ user, loading, pages }) {
+function Routing({ user, loading, pages, unavailable, retry }) {
   if (loading) return <div style={{ display: 'grid', placeItems: 'center', height: '100%' }}><Spin size="large" /></div>;
+  // The saved sign-in could not be checked (a busy server, a database blip): the token is kept, so a retry signs in again without a password.
+  if (!user && unavailable) return <Result status="warning" title="The server did not answer" subTitle={unavailable} extra={<Button type="primary" onClick={retry}>Try again</Button>} />;
   if (!user) return <Routes><Route path="/login" element={<Login />} /><Route path="*" element={<Navigate to="/login" replace />} /></Routes>;
   const first = ALL_ITEMS.find((i) => pages.has(i.key));
   return (

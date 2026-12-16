@@ -69,7 +69,7 @@ test('isTransientDbError: the connection-class errors, and nothing else', () => 
     err('deadlock detected', '40P01'), err('could not serialize access', '40001'), err('canceling statement due to statement timeout', '57014'),
     err('duplicate key value violates unique constraint', '23505'), err('relation "x" does not exist', '42P01'), err('invalid input syntax for type integer', '22P02'),
     err('syntax error', '42601'), err('permission denied', '42501'), err('Internal oops'), err('Asset tag 1 is already used', null, { status: 409 }),
-    err('08', '08'), err('x', '0800'), new Error(''), {}, null, undefined, 'ECONNRESET', 42,
+    err('protocol violation', '08P01'), err('08', '08'), err('x', '0800'), new Error(''), {}, null, undefined, 'ECONNRESET', 42,
   ];
   for (const e of no) assert.equal(isTransientDbError(e), false, String(e && (e.code || e.message || e)));
 });
@@ -352,7 +352,7 @@ function respond(e, { env = 'development', user } = {}) {
 
 test('error handler: a transient database error answers 503 with Retry-After and a retryable body', () => {
   for (const e of [err('read ECONNRESET', 'ECONNRESET'), err('Connection terminated unexpectedly'), err('Connection terminated due to connection timeout'), err('terminating connection due to administrator command', '57P01'),
-    err('sorry, too many clients already', '53300'), err('connect ECONNREFUSED', 'ECONNREFUSED'), err('the database system is starting up', '57P03'), err('x', '08006')]) {
+    err('sorry, too many clients already', '53300'), err('connect ECONNREFUSED', 'ECONNREFUSED'), err('the database system is starting up', '57P03'), err('x', '08006')].map((x) => db.markDbError(x))) {   // the database layer tags what it raised
     for (const env of ['production', 'development']) {
       const { res, logged } = respond(e, { env, user: { id: 7 } });
       assert.equal(res.statusCode, 503, `${e.code || e.message} (${env})`);
@@ -365,7 +365,7 @@ test('error handler: a transient database error answers 503 with Retry-After and
 
 test('error handler: a pool with no free connection answers 503 "busy" with Retry-After 5 (longer than the screens retry by themselves), not the blip wording', () => {
   for (const env of ['production', 'development']) {
-    const { res, logged } = respond(err('timeout exceeded when trying to connect'), { env, user: { id: 7 } });
+    const { res, logged } = respond(db.markDbError(err('timeout exceeded when trying to connect')), { env, user: { id: 7 } });
     assert.equal(res.statusCode, 503);
     assert.deepEqual(res.body, { error: 'The server is busy. Please try again in a moment.', retryable: true });
     assert.equal(res.headers['retry-after'], '5');
@@ -419,6 +419,113 @@ test('error handler: the existing mappings are unchanged', () => {
   for (const [e, status, body] of cases) { const { res, logged } = respond(e, { env: 'production' }); assert.equal(res.statusCode, status, JSON.stringify(e)); assert.deepEqual(res.body, body); assert.equal(logged.length, 0, 'these are not logged as errors'); }
   const sent = { headersSent: true, status() { throw new Error('must not answer twice'); } };
   assert.equal(errorHandler(new Error('x'), { method: 'GET', originalUrl: '/' }, sent, () => {}), undefined);
+});
+
+
+// ------------------------------------------------------------------------------------------------------- tagging of database errors (confirmed review findings)
+test('08P01 (protocol violation: a statement bug such as a wrong parameter count) is not a lost connection and is not retried', async () => {
+  const bug = err('bind message supplies 2 parameters, but prepared statement "" requires 1', '08P01');
+  assert.equal(isTransientDbError(bug), false);
+  const pool = fakePool({ queries: [bug, { rows: [{ ok: 'second' }] }] });
+  await assert.rejects(helpers(pool).query('SELECT $1::int', [1, 2]), (e) => e === bug && !e.dbConnection);
+  assert.equal(pool.queryCalls.length, 1, 'the broken read was not repeated');
+  assert.equal(respond(bug, { env: 'production' }).res.statusCode, 500, 'a plain 500 with a reference, not "database connection failed"');
+  for (const c of ['08000', '08001', '08003', '08004', '08006', '08007']) assert.equal(isTransientDbError(err('x', c)), true, c);
+});
+
+test('error handler: a raw socket error that did not come from the database (a webhook, vCenter) is a plain 500, never "database connection failed"', () => {
+  for (const e of [err('connect ECONNREFUSED 127.0.0.1:1', 'ECONNREFUSED'), err('read ECONNRESET', 'ECONNRESET'), err('write EPIPE', 'EPIPE'), err('connect ETIMEDOUT', 'ETIMEDOUT'), err('getaddrinfo EAI_AGAIN x', 'EAI_AGAIN')]) {
+    const { res, logged } = respond(e, { env: 'production', user: { id: 3 } });
+    assert.equal(res.statusCode, 500, e.code);
+    assert.equal(res.body.error, 'Internal server error'); assert.match(res.body.ref, /^[0-9a-f]{6}$/); assert.equal(res.body.retryable, undefined);
+    assert.equal(res.headers['retry-after'], undefined);
+    assert.ok(!/database connection failed/.test(logged[0]), logged[0]); assert.match(logged[0], /\n\s+at /, 'the stack is logged');
+  }
+});
+
+test('markDbError: tags a connection error, and says when a write may already have been applied', () => {
+  const m = db.markDbError;
+  const lost = m(err('Connection terminated unexpectedly'), { sent: true }); assert.equal(lost.dbConnection, true); assert.equal(lost.dbOutcomeUnknown, true);
+  const read = m(err('read ECONNRESET', 'ECONNRESET')); assert.equal(read.dbConnection, true); assert.equal(read.dbOutcomeUnknown, undefined);
+  for (const e of [err('connect ECONNREFUSED', 'ECONNREFUSED'), err('timeout exceeded when trying to connect'), err('Connection terminated due to connection timeout'), err('sorry, too many clients already', '53300'),
+    err('the database system is starting up', '57P03'), Object.assign(new AggregateError([err('c', 'ECONNREFUSED'), err('c', 'ECONNREFUSED')]), { message: '' })]) {
+    m(e, { sent: true }); assert.equal(e.dbConnection, true, e.message); assert.equal(e.dbOutcomeUnknown, undefined, `nothing was sent: ${e.code || e.message}`);
+  }
+  const other = m(err('duplicate key', '23505'), { sent: true }); assert.equal(other.dbConnection, undefined); assert.equal(other.dbOutcomeUnknown, undefined);
+  assert.equal(m(null), null); assert.equal(m('x'), 'x');
+});
+
+test('query: a write whose answer was lost is tagged "outcome unknown"; a write that never left (refused, busy pool) and a lost read are not', async () => {
+  const lostWrite = err('read ECONNRESET', 'ECONNRESET');
+  await assert.rejects(helpers(fakePool({ queries: [lostWrite] })).query('INSERT INTO t VALUES (1)'), (e) => e === lostWrite && e.dbConnection === true && e.dbOutcomeUnknown === true);
+  const refused = err('connect ECONNREFUSED', 'ECONNREFUSED');
+  await assert.rejects(helpers(fakePool({ queries: [refused] })).query('INSERT INTO t VALUES (1)'), (e) => e.dbConnection === true && e.dbOutcomeUnknown === undefined);
+  const busy = err('timeout exceeded when trying to connect');
+  await assert.rejects(helpers(fakePool({ queries: [busy] })).query('UPDATE t SET a = 1'), (e) => e.dbConnection === true && e.dbOutcomeUnknown === undefined);
+  const lostRead = err('read ECONNRESET', 'ECONNRESET'); const again = err('read ECONNRESET', 'ECONNRESET');
+  await assert.rejects(helpers(fakePool({ queries: [lostRead, again] })).query('SELECT 1'), (e) => e === again && e.dbConnection === true && e.dbOutcomeUnknown === undefined, 'the second failure of a read is tagged too');
+});
+
+test('withTx: a COMMIT whose answer was lost is tagged "outcome unknown"; a connection lost before the COMMIT is a plain, safe-to-repeat blip', async () => {
+  const c = new FakeClient({ COMMIT: () => { throw err('Connection terminated unexpectedly'); } });
+  await assert.rejects(helpers(fakePool({ connects: [c] })).withTx(async (cl) => { await cl.query('INSERT INTO t VALUES (1)'); }), (e) => e.dbConnection === true && e.dbOutcomeUnknown === true);
+  const c2 = new FakeClient({ 'INSERT INTO t VALUES (1)': () => { throw err('read ECONNRESET', 'ECONNRESET'); } });
+  await assert.rejects(helpers(fakePool({ connects: [c2] })).withTx((cl) => cl.query('INSERT INTO t VALUES (1)')), (e) => e.dbConnection === true && e.dbOutcomeUnknown === undefined, 'the transaction was never committed');
+  const c3 = new FakeClient({ COMMIT: () => { throw err('deferred constraint', '23505'); } });
+  await assert.rejects(helpers(fakePool({ connects: [c3] })).withTx(async () => 1), (e) => e.dbConnection === undefined && e.dbOutcomeUnknown === undefined, 'a refused COMMIT is a known outcome');
+  // a connect that fails: tagged, and nothing was sent
+  const e1 = err('sorry, too many clients already', '53300'); const e2 = err('sorry, too many clients already', '53300');
+  await assert.rejects(helpers(fakePool({ connects: [e1, e2] })).withTx(async () => 1), (e) => e === e2 && e.dbConnection === true && e.dbOutcomeUnknown === undefined);
+});
+
+test('withTx: an error that is not the database\'s (thrown by the work itself) is not tagged, whatever its code; the client\'s query is put back afterwards', async () => {
+  const c = new FakeClient(); const proto = Object.getPrototypeOf(c).query;
+  const notDb = err('connect ECONNREFUSED 127.0.0.1:1', 'ECONNREFUSED');
+  await assert.rejects(helpers(fakePool({ connects: [c] })).withTx(async () => { throw notDb; }), (e) => e === notDb && e.dbConnection === undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(c, 'query'), false, 'no leftover own query on the client');
+  assert.equal(c.query, proto);
+  const own = new FakeClient(); const mine = function mine() { return Promise.resolve({ rows: [] }); }; own.query = mine;
+  await helpers(fakePool({ connects: [own] })).withTx(async (cl) => { await cl.query('SELECT 1'); });
+  assert.equal(own.query, mine, 'an own query function of the client is restored, not deleted');
+  // the work gets a working client, and its result passes through
+  const c2 = new FakeClient({ 'SELECT 7': () => ({ rows: [{ v: 7 }] }) });
+  assert.equal(await helpers(fakePool({ connects: [c2] })).withTx(async (cl) => (await cl.query('SELECT 7')).rows[0].v), 7);
+});
+
+test('error handler: a write whose outcome is unknown is a 500 with a reference and the "may or may not have been saved" wording, never "try again"', () => {
+  for (const e of [db.markDbError(err('Connection terminated unexpectedly'), { sent: true }), db.markDbError(err('read ECONNRESET', 'ECONNRESET'), { sent: true })]) {
+    for (const env of ['production', 'development']) {
+      const { res, logged } = respond(e, { env, user: { id: 9 } });
+      assert.equal(res.statusCode, 500);
+      assert.match(res.body.error, /may or may not have been saved/); assert.ok(!/try again/i.test(res.body.error), res.body.error);
+      assert.match(res.body.ref, /^[0-9a-f]{6}$/); assert.equal(res.body.retryable, undefined); assert.equal(res.headers['retry-after'], undefined);
+      assert.match(logged[0], /^\[error\] ref=[0-9a-f]{6} POST .* user=9 : /); assert.match(logged[0], /outcome unknown/); assert.match(logged[0], /\n\s+at /);
+    }
+  }
+});
+
+test('asset transfer: the tag check of a transfer uses the transaction\'s connection (a transaction must not wait for a second pool connection)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'assetTransferService.js'), 'utf8');
+  assert.match(src, /async tagCheck\(department, tag, client\)/); assert.match(src, /validateTag\(department, tag, client\)/);
+  assert.match(src, /ctx\.tagCheck\(cols\.department, cols\.asset_tag, client\)/); assert.match(src, /evaluate\(map, F, T, row, ctx, c\)/);
+  assert.ok(!/validateTag\(department, tag\)/.test(src), 'validateTag without the client takes a second pool connection');
+});
+
+// ----------------------------------------------------------------------------------------------------------------------------- the browser side (confirmed review findings)
+test('frontend: only a 401 or 403 on the start-up GET /auth/me ends the session (a busy server or a database blip must not sign the user out)', async () => {
+  const { keepsSession } = await import(require('node:url').pathToFileURL(path.join(__dirname, '..', '..', 'frontend', 'src', 'api', 'client.js')).href);
+  const http = (status) => ({ response: { status } });
+  for (const s of [401, 403]) assert.equal(keepsSession(http(s)), false, String(s));
+  for (const s of [500, 502, 503, 504, 404, 429]) assert.equal(keepsSession(http(s)), true, String(s));
+  assert.equal(keepsSession({ message: 'Network Error' }), true); assert.equal(keepsSession({ code: 'ECONNABORTED' }), true); assert.equal(keepsSession(undefined), true);
+  const ctx = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'src', 'context', 'AuthContext.jsx'), 'utf8');
+  assert.match(ctx, /keepsSession\(e\)/); assert.ok(!/\.catch\(\(\) => \{ localStorage\.removeItem\(TOKEN_KEY\)/.test(ctx), 'the catch-all sign-out is gone');
+});
+
+test('frontend: the Add-to-inventory dialog cannot save while its details failed to load, and a closed dialog drops a late tag-info answer too', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'src', 'components', 'AddToInventoryModal.jsx'), 'utf8');
+  assert.match(src, /okButtonProps=\{\{ disabled: !targets\.length \|\| loading \|\| !!loadErr \}\}/);
+  assert.match(src, /return \(\) => \{ defReq\.current \+= 1; tagReq\.current \+= 1; \};/);
 });
 
 // ------------------------------------------------------------------------------------------------------------------------- real database: a connection is cut
@@ -555,6 +662,7 @@ test('add to inventory: a server whose database connections are cut keeps runnin
     const r = await post;
     if (r.status === 201) created++;
     else if (r.status === 503) { busy++; if (!(r.json && r.json.retryable === true && r.headers.get('retry-after') === '2')) bad.push(`${i}: 503 without retryable/Retry-After: ${r.text}`); }
+    else if (r.status === 500 && r.json && /may or may not have been saved/.test(r.json.error) && r.json.ref) busy++;   // the cut came while the COMMIT was on its way: honest about it, with a reference
     else bad.push(`${i}: ${r.status || 'NO ANSWER'} ${r.error || r.text}`);
     const g = await api('GET', '/dropdowns', { token: S.token });   // right after a cut: the read is retried, so this works
     if (g.status !== 200 && !(g.status === 503 && g.json && g.json.retryable)) bad.push(`${i}: GET /dropdowns ${g.status || 'NO ANSWER'} ${g.error || g.text}`);

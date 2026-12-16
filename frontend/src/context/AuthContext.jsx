@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import api, { TOKEN_KEY } from '../api/client';
+import api, { TOKEN_KEY, errMsg, keepsSession } from '../api/client';
 
 const Ctx = createContext(null);
 export const useAuth = () => useContext(Ctx);
@@ -10,16 +10,21 @@ const readLocked = () => { try { return sessionStorage.getItem(LOCK_KEY) === '1'
 const writeLocked = (v) => { try { v ? sessionStorage.setItem(LOCK_KEY, '1') : sessionStorage.removeItem(LOCK_KEY); } catch { /* storage unavailable */ } };
 
 export function AuthProvider({ children }) {
-  const [state, setState] = useState({ loading: !!localStorage.getItem(TOKEN_KEY), user: null, pages: new Set(), canWrite: false });
+  const [state, setState] = useState({ loading: !!localStorage.getItem(TOKEN_KEY), user: null, pages: new Set(), canWrite: false, unavailable: null });
   const [locked, setLocked] = useState(readLocked);
   const lastActive = useRef(Date.now());
 
-  const apply = (d) => setState({ loading: false, user: d.user, pages: new Set(d.pages), canWrite: d.can_write });
+  const apply = (d) => setState({ loading: false, user: d.user, pages: new Set(d.pages), canWrite: d.can_write, unavailable: null });
 
-  useEffect(() => {
-    if (!localStorage.getItem(TOKEN_KEY)) return;
-    api.get('/auth/me').then((r) => apply(r.data)).catch(() => { localStorage.removeItem(TOKEN_KEY); setState((s) => ({ ...s, loading: false })); });
+  /** Checks the saved token. Only a 401 / 403 ends the session; a busy server or a database blip keeps the token and offers "Try again" (`unavailable` holds the message). */
+  const checkSession = useCallback(() => {
+    setState((s) => ({ ...s, loading: true, unavailable: null }));
+    api.get('/auth/me').then((r) => apply(r.data)).catch((e) => {
+      if (keepsSession(e)) setState((s) => ({ ...s, loading: false, unavailable: errMsg(e) }));
+      else { localStorage.removeItem(TOKEN_KEY); setState((s) => ({ ...s, loading: false })); }
+    });
   }, []);
+  useEffect(() => { if (localStorage.getItem(TOKEN_KEY)) checkSession(); }, [checkSession]);
 
   const lock = useCallback(() => { writeLocked(true); setLocked(true); }, []);
   const login = useCallback(async (email, password) => {
@@ -30,7 +35,7 @@ export function AuthProvider({ children }) {
   }, []);
   /** Re-checks the signed-in user's password; a wrong password leaves the screen locked. */
   const unlock = useCallback((password) => login(state.user.email, password), [login, state.user]);
-  const logout = useCallback(() => { localStorage.removeItem(TOKEN_KEY); writeLocked(false); setLocked(false); setState({ loading: false, user: null, pages: new Set(), canWrite: false }); }, []);
+  const logout = useCallback(() => { localStorage.removeItem(TOKEN_KEY); writeLocked(false); setLocked(false); setState({ loading: false, user: null, pages: new Set(), canWrite: false, unavailable: null }); }, []);
 
   // Idle auto-lock while signed in.
   useEffect(() => {
@@ -45,6 +50,6 @@ export function AuthProvider({ children }) {
   /** Replace the signed-in user's details after a profile edit (the API returns the fresh profile). */
   const setUser = useCallback((user) => setState((s) => ({ ...s, user })), []);
 
-  const value = useMemo(() => ({ ...state, locked: !!state.user && locked, login, logout, lock, unlock, setUser, has: (p) => state.pages.has(p) }), [state, locked, login, logout, lock, unlock, setUser]);
+  const value = useMemo(() => ({ ...state, locked: !!state.user && locked, login, logout, lock, unlock, setUser, retrySession: checkSession, has: (p) => state.pages.has(p) }), [state, locked, login, logout, lock, unlock, setUser, checkSession]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

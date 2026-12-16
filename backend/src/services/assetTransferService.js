@@ -281,9 +281,10 @@ async function makeCtx(T, { exactTag = false } = {}) {
   return {
     options: (f) => (Array.isArray(f.options) && f.options.length ? new Set(f.options) : f.optionsCategory && lists.has(f.optionsCategory) ? lists.get(f.optionsCategory) : null),
     // The tag rule of validateTag. The preview reads each department's range once; a transfer asks validateTag itself for every record.
-    async tagCheck(department, tag) {
+    // `client`: the transaction client of a transfer (the check must not wait for a second pool connection while the transaction holds one).
+    async tagCheck(department, tag, client) {
       if (!department || !tag) return null;
-      if (exactTag) { try { await validateTag(department, tag); return null; } catch (e) { return e.message; } }
+      if (exactTag) { try { await validateTag(department, tag, client); return null; } catch (e) { return e.message; } }
       if (!ranges.has(department)) ranges.set(department, await getRange(department));
       const range = ranges.get(department); if (!range) return null;
       const n = /^\d+$/.test(tag) ? parseInt(tag, 10) : NaN;
@@ -293,7 +294,7 @@ async function makeCtx(T, { exactTag = false } = {}) {
 }
 
 /** Convert one record for T and apply the rules of the target page that need no other record: { data, secrets, visible, cols, blockers, warnings }. */
-async function evaluate(map, S, T, row, ctx) {
+async function evaluate(map, S, T, row, ctx, client) {
   const t = transform(map, S, T, row, ctx);
   const blockers = [...t.issues]; const warnings = [...t.warns];
   const d = { ...t.data }; const s = { ...t.secrets };   // what the page would keep: a field its "show if" rule hides is dropped here (and kept in the stored data)
@@ -305,7 +306,7 @@ async function evaluate(map, S, T, row, ctx) {
     if (empty) blockers.push(mappedTo.has(f.key) ? `"${f.label}" is required on ${T.title} and the record has no value for it` : `"${f.label}" is required on ${T.title}, but no field of ${S.title} maps to it`);
   }
   const cols = promote(T, d);
-  const tag = await ctx.tagCheck(cols.department, cols.asset_tag); if (tag) blockers.push(tag);
+  const tag = await ctx.tagCheck(cols.department, cols.asset_tag, client); if (tag) blockers.push(tag);
   return { data: t.data, secrets: t.secrets, visible: d, cols, blockers, warnings };
 }
 
@@ -418,7 +419,7 @@ async function moveOne(user, F, T, map, id, ctx, actor) {
       throw new Skip(now && now.page_id === T.id && !now.is_deleted ? `Already moved to ${T.title}` : now && now.page_id === F.id && now.is_deleted ? 'The record is in the Recycle Bin' : 'The record is no longer on this inventory (it was moved or removed)');
     }
     if (row.is_decommissioned) throw new Skip('The record is decommissioned');
-    const r = await evaluate(map, F, T, row, ctx);
+    const r = await evaluate(map, F, T, row, ctx, c);
     if (r.blockers.length) throw new Skip(r.blockers[0]);
     try { await engine.assertGlobalUnique(c, row.id, r.cols); await engine.assertFieldUnique(c, T, row.id, r.visible); } catch (e) { if (e.status && e.status < 500) throw new Skip(e.message); throw e; }
     const { rows: out } = await c.query(

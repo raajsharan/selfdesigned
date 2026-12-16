@@ -51,7 +51,7 @@ const TRANSIENT_TEXT = /connection terminated|timeout exceeded when trying to co
 function isTransientDbError(err, depth = 0) {
   if (!err || typeof err !== 'object' || depth > 2) return false;
   const code = String(err.code || '');
-  if (TRANSIENT_CODES.has(code) || /^08[0-9A-Z]{3}$/.test(code)) return true;   // 08xxx: connection exception
+  if (TRANSIENT_CODES.has(code) || (/^08[0-9A-Z]{3}$/.test(code) && code !== '08P01')) return true;   // 08xxx: connection exception. Not 08P01 (protocol violation): that is a bug in the statement (a wrong parameter count), not a lost connection
   if (TRANSIENT_TEXT.test(String(err.message || ''))) return true;
   return Array.isArray(err.errors) && err.errors.some((e) => isTransientDbError(e, depth + 1));   // AggregateError of a connect that tried several addresses
 }
@@ -62,6 +62,25 @@ function isTransientDbError(err, depth = 0) {
  * connection reads 'Connection terminated due to connection timeout' instead and is retried.
  */
 const isPoolWaitTimeout = (err) => !!err && /timeout exceeded when trying to connect/i.test(String(err.message || ''));
+
+/** The error came before any byte of the statement reached the server (no free connection, a refused or unreachable server, too many clients): nothing can have been written. */
+const NEVER_SENT_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', '57P03', '53300']);
+const neverSent = (err) => !!err && (isPoolWaitTimeout(err) || /due to connection timeout/i.test(String(err.message || '')) || NEVER_SENT_CODES.has(String(err.code || ''))
+  || (Array.isArray(err.errors) && err.errors.length > 0 && err.errors.every(neverSent)));
+
+/**
+ * Tags an error that came out of the database layer (the pool, or a client of a transaction) when it is a lost / refused / timed-out connection:
+ *   err.dbConnection = true       the error handler may answer "the database connection failed for a moment" (503). Only tagged errors get that answer: a raw socket error of
+ *                                 anything else (a webhook, vCenter, Proxmox) carries the same codes (ECONNREFUSED ...) and must not be blamed on the database.
+ *   err.dbOutcomeUnknown = true   (sent: true) a write or a COMMIT was on its way when the connection broke, so it may have been applied. The handler must not tell the user to repeat it.
+ */
+function markDbError(err, { sent = false } = {}) {
+  if (err && typeof err === 'object' && isTransientDbError(err)) {
+    err.dbConnection = true;
+    if (sent && !neverSent(err)) err.dbOutcomeUnknown = true;
+  }
+  return err;
+}
 
 /**
  * True for a statement that only reads: SELECT, SHOW, or WITH without INSERT / UPDATE / DELETE / MERGE. Only such a statement is ever repeated after a connection error;
@@ -102,12 +121,13 @@ function createDbHelpers(pool, { retryDelayMs = 150, satLogMs = 30000, rollbackW
     return p;
   }
   async function query(text, params) {
+    const read = isPlainRead(typeof text === 'string' ? text : text && text.text);
     try { return await runQuery(text, params); } catch (err) {
-      const sql = typeof text === 'string' ? text : text && text.text;
-      if (!isTransientDbError(err) || isPoolWaitTimeout(err) || !isPlainRead(sql)) throw err;
+      markDbError(err, { sent: !read });   // a write whose answer was lost may have been applied
+      if (!isTransientDbError(err) || isPoolWaitTimeout(err) || !read) throw err;
       log.warn(`[db] read failed (${describe(err)}); trying once more`);
       await sleep(retryDelayMs);
-      return runQuery(text, params);
+      try { return await runQuery(text, params); } catch (e2) { throw markDbError(e2); }
     }
   }
 
@@ -125,26 +145,36 @@ function createDbHelpers(pool, { retryDelayMs = 150, satLogMs = 30000, rollbackW
   async function withTx(fn) {
     let client;
     try { client = await connect(); } catch (err) {
+      markDbError(err);
       if (!isTransientDbError(err) || isPoolWaitTimeout(err)) throw err;
       log.warn(`[db] connect failed (${describe(err)}); trying once more`);   // nothing was sent yet, so trying again cannot repeat a write
       await sleep(retryDelayMs);
-      client = await connect();
+      try { client = await connect(); } catch (e2) { throw markDbError(e2); }
     }
     let lost = null;   // set when the connection broke under this transaction
     const onError = (e) => { if (!lost) { lost = e; log.error(`[db] transaction connection error: ${describe(e)}`); } };
     client.on('error', onError);
-    let destroy = null;
+    // Every failure of a statement of this transaction is tagged (markDbError) as coming from the database. Restored before the client goes back to the pool.
+    const rawQuery = client.query; const ownQuery = Object.prototype.hasOwnProperty.call(client, 'query');
+    client.query = function tagged(...args) {
+      const r = rawQuery.apply(this, args);
+      return r && typeof r.then === 'function' ? r.then(undefined, (e) => { throw markDbError(e); }) : r;
+    };
+    let destroy = null; let committing = false;
     try {
       await client.query('BEGIN');
       const out = await fn(client);
+      committing = true;
       await client.query('COMMIT');
       return out;
     } catch (e) {
+      if (committing) markDbError(e, { sent: true });   // a COMMIT whose answer was lost: the transaction may be committed
       if (!lost && !(await rollback(client))) destroy = e;   // a ROLLBACK that fails or hangs means the connection is not usable
       if (isTransientDbError(e)) destroy = destroy || e;
       throw e;
     } finally {
       client.removeListener('error', onError);
+      if (ownQuery) client.query = rawQuery; else delete client.query;
       client.release(lost || destroy || undefined);   // an Error removes the client from the pool, so a dead connection is never handed out again
     }
   }
@@ -158,4 +188,4 @@ pool.on('error', (err) => console.error('[db] idle client error:', err.message))
 pool.on('connect', (client) => client.on('error', () => {}));
 const helpers = createDbHelpers(pool);
 
-module.exports = { pool, query: helpers.query, withTx: helpers.withTx, dbConfig, isTransientDbError, isPoolWaitTimeout, isPlainRead, createDbHelpers };
+module.exports = { pool, query: helpers.query, withTx: helpers.withTx, dbConfig, isTransientDbError, isPoolWaitTimeout, isPlainRead, markDbError, createDbHelpers };
