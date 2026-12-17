@@ -253,3 +253,59 @@ test('composed and decomposed letters are the same name', () => {
   assert.equal(shortName('Cafe\u0301-M\u00fcnchen'), shortName('Caf\u00e9-M\u00fcnchen'));
   assert.equal(classify(vm('Cafe\u0301-M\u00fcnchen', null, []), ix(row({ vm_name: 'Caf\u00e9-M\u00fcnchen' }))).status, 'in_sync');
 });
+
+// ---- clones of one template ----------------------------------------------------------------------------------------------------------------------------------
+test('clones of one template: the record added for one of them does not make the others "in inventory"', () => {
+  // "Add to inventory" stores the VM's name as the record's name and its guest host name as the record's Hostname; every clone has the template's guest host name
+  const i = ix(row({ vm_name: 'Edge-4', hostname: 'ubuntu', ip_address: '192.168.50.228', mac_address: '00:50:56:92:e0:39' }));
+  const clone = (name, ip, mac) => vm(name, ip, [mac], 'ubuntu');
+  assert.equal(where(classify(clone('Edge-4', '192.168.50.228', '00:50:56:92:e0:39'), i)), 's|Edge-4|mac', 'the VM the record was added from');
+  for (const [n, ip, mac] of [['Edge-3', '192.168.50.227', '00:50:56:92:e8:f1'], ['Edge3', '192.168.50.251', '00:50:56:a7:3f:48'], ['Edge5', null, '00:50:56:a7:47:46'], ['Edge6', null, '00:50:56:a7:9f:bb']]) {
+    assert.equal(classify(clone(n, ip, mac), i).status, 'not_in_inventory', `${n} is another machine`);
+  }
+  // a clone that was given a new IP address and a second adapter is still another machine
+  assert.equal(classify(vm('Edge-7', '192.168.50.7', ['00:50:56:aa:00:07', '00:50:56:aa:00:08'], 'ubuntu'), i).status, 'not_in_inventory');
+});
+
+test('clones added one by one: each finds its own record by MAC, a new clone finds none', () => {
+  const recs = [['Edge-3', '192.168.50.227', '00:50:56:92:e8:f1'], ['Edge-4', '192.168.50.228', '00:50:56:92:e0:39'], ['Edge-5', '192.168.50.111', '00:50:56:92:c2:37']];
+  const i = ix(...recs.map(([n, ip, mac]) => row({ vm_name: n, hostname: 'ubuntu', ip_address: ip, mac_address: mac })));
+  for (const [n, ip, mac] of recs) assert.equal(where(classify(vm(n, ip, [mac], 'ubuntu'), i)), `s|${n}|mac`);
+  assert.equal(classify(vm('Edge-6', '192.168.50.112', ['00:50:56:92:bf:c3'], 'ubuntu'), i).status, 'not_in_inventory');
+});
+
+test('the guest host name still matches when nothing says they are two machines', () => {
+  // a record without a MAC: nothing contradicts it, so the guest host name finds it (and the IP address is reported as a difference)
+  const a = ix(row({ vm_name: 'srv-old-name', hostname: 'payroll01', ip_address: '10.8.0.5' }));
+  const ca = classify(vm('renamed in vcenter', '10.8.0.99', ['00:50:56:00:00:01'], 'payroll01'), a);
+  assert.equal(where(ca), 's|srv-old-name|name'); assert.match(ca.issues[0], /IP differs/);
+  // a VM that reports no MAC (never had guest tools or an adapter) or only a placeholder one
+  const b = ix(row({ vm_name: 'srv2', hostname: 'payroll02', mac_address: '00:50:56:00:00:02' }));
+  assert.equal(where(classify(vm('other name', null, [], 'payroll02'), b)), 's|srv2|name');
+  assert.equal(where(classify(vm('other name', null, ['00:00:00:00:00:00'], 'payroll02'), b)), 's|srv2|name');
+  // two records with that host name: the first one that is not another machine
+  const c = ix(row({ vm_name: 'first', hostname: 'tmpl', mac_address: '00:50:56:00:0a:01' }), row({ vm_name: 'second', hostname: 'tmpl' }));
+  assert.equal(where(classify(vm('x', null, ['00:50:56:00:0a:99'], 'tmpl'), c)), 's|second|name');
+});
+
+test('the VM\'s own name still matches the record of that name when the MAC differs, and says so', () => {
+  const i = ix(row({ vm_name: 'edge-9', ip_address: '10.8.1.9', mac_address: '00:50:56:00:00:09' }));
+  const c = classify(vm('Edge-9', '10.8.1.99', ['00:50:56:00:00:99'], 'ubuntu'), i);
+  assert.equal(c.matched_by, 'name'); assert.equal(c.status, 'drift'); assert.ok(c.issues.includes('MAC differs'));
+});
+
+test('a guest host name that only one VM reports names that machine, a template\'s name (reported by several) does not', () => {
+  const ixs = (shared, ...rows) => buildInventoryIndex(rows, FIELDS, new Set(shared));
+  const rec = row({ vm_name: 'R82-VSXCluster-33.148', hostname: 'R82_VSCCluster_33.148', mac_address: '00:50:56:8f:79:48' });
+  // the VM was renamed in vCenter and got another adapter, but its host name is its own: it is that record, and the MAC is reported as a difference
+  const unique = classify(vm('renamed-in-vcenter', null, ['00:50:56:8f:79:49'], 'R82_VSCCluster_33.148'), ixs([], rec));
+  assert.equal(where(unique), 's|R82-VSXCluster-33.148|name'); assert.ok(unique.issues.includes('MAC differs'));
+  // the same host name reported by several VMs is a template's: with another MAC it is another machine
+  assert.equal(classify(vm('renamed-in-vcenter', null, ['00:50:56:8f:79:49'], 'R82_VSCCluster_33.148'), ixs(['r82_vsccluster_33.148'], rec)).status, 'not_in_inventory');
+  // shared or not, the VM that has the record's MAC is that record (by MAC), and a VM without MAC information still matches
+  assert.equal(where(classify(vm('x', null, ['00:50:56:8f:79:48'], 'R82_VSCCluster_33.148'), ixs(['r82_vsccluster_33.148'], rec))), 's|R82-VSXCluster-33.148|mac');
+  assert.equal(where(classify(vm('x', null, [], 'R82_VSCCluster_33.148'), ixs(['r82_vsccluster_33.148'], rec))), 's|R82-VSXCluster-33.148|name');
+  // a shared name is matched on its short form too: "ubuntu.lab.local" on one VM and "ubuntu" on another are the same template name
+  const t = ixs(['ubuntu'], row({ vm_name: 'edge-a', hostname: 'ubuntu', mac_address: '00:50:56:00:00:aa' }));
+  assert.equal(classify(vm('edge-b', null, ['00:50:56:00:00:bb'], 'ubuntu.lab.local'), t).status, 'not_in_inventory');
+});

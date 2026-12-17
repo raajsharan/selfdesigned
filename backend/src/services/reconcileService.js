@@ -78,12 +78,16 @@ function fallbackFields(fields) {
  * The index of live inventory records, from the rows of inventory_records (promoted columns + `data` when something was missing) and the fields of each page
  * (`fieldsByPage`: page id -> fields). Pure: no database. A row keeps its promoted values; an empty one is filled from the record's own fields.
  * First wins when two records have the same MAC, IP or name (the rows come ordered by id, so the older record).
+ * `sharedGuest`: the name keys that more than one discovered VM reports as its guest host name (see loadSharedGuestNames); without it every guest host name
+ * counts as shared, which is the cautious reading.
  */
-function buildInventoryIndex(rows, fieldsByPage) {
+function buildInventoryIndex(rows, fieldsByPage, sharedGuest) {
   // byName: the full name keys of the records; byBare: their keys without notes; ipsOf: every IP address of a record (a record can list several)
-  const idx = { rows: [], byMac: new Map(), byIp: new Map(), byName: new Map(), byBare: new Map(), ipsOf: new WeakMap() };
+  // allByName / allByBare: every record of a key, oldest first (byName / byBare keep only the first); macsOf: every MAC of a record, as keys
+  const idx = { rows: [], byMac: new Map(), byIp: new Map(), byName: new Map(), byBare: new Map(), allByName: new Map(), allByBare: new Map(), ipsOf: new WeakMap(), macsOf: new WeakMap(), sharedGuest };
   const fb = new Map();
   const first = (map, key, r) => { if (key && !map.has(key)) map.set(key, r); };
+  const all = (map, key, r) => { if (!key) return; if (!map.has(key)) map.set(key, []); map.get(key).push(r); };
   for (const raw of rows) {
     const { data, page_id: pageId, ...r } = raw;
     const macs = []; const ips = []; const names = [r.vm_name, r.hostname];
@@ -103,13 +107,29 @@ function buildInventoryIndex(rows, fieldsByPage) {
     }
     idx.rows.push(r);
     idx.ipsOf.set(r, ips);
+    idx.macsOf.set(r, [...new Set(macs.map(macKey).filter(Boolean))]);
     for (const m of macs) first(idx.byMac, macKey(m), r);
     for (const ip of ips) first(idx.byIp, ip, r);
     const keys = nameKeys(names);
-    for (const k of keys.full) first(idx.byName, k, r);
-    for (const k of keys.bare) first(idx.byBare, k, r);
+    for (const k of keys.full) { first(idx.byName, k, r); all(idx.allByName, k, r); }
+    for (const k of keys.bare) { first(idx.byBare, k, r); all(idx.allByBare, k, r); }
   }
   return idx;
+}
+
+/**
+ * The name keys of the guest host names that more than one discovered VM reports (VMware, Proxmox and Hyper-V together). Every clone of a template keeps the
+ * template's host name, so such a name says nothing about WHICH machine a VM is; a name that only one VM reports does.
+ */
+async function loadSharedGuestNames(q = db) {
+  const { rows } = await q.query(`SELECT lower(btrim(h)) AS h FROM (
+      SELECT guest_hostname AS h FROM vmware_vms
+      UNION ALL SELECT guest_hostname FROM proxmox_vms WHERE NOT is_template
+      UNION ALL SELECT guest_hostname FROM hyperv_vms) t
+    WHERE COALESCE(btrim(h), '') <> '' GROUP BY 1 HAVING COUNT(*) > 1`);
+  const out = new Set();
+  for (const r of rows) { const k = nameKeys([r.h]); for (const x of [...k.full, ...k.bare]) out.add(x); }
+  return out;
 }
 
 /** Index of live (non-deleted, non-decommissioned) inventory assets for matching discovered VMs. `q`: the transaction client when called inside one. */
@@ -124,17 +144,38 @@ async function loadInventoryIndex(q = db) {
   const { rows } = await q.query(`SELECT (SELECT p.slug FROM inventory_pages p WHERE p.id = r.page_id) AS source, r.page_id, r.id, r.vm_name, r.hostname, r.ip_address, r.mac_address, r.os_type, r.asset_tag, r.department,
       CASE WHEN COALESCE(r.vm_name, '') = '' OR COALESCE(r.hostname, '') = '' OR COALESCE(r.ip_address, '') = '' OR COALESCE(r.mac_address, '') = '' THEN ${parts.length ? parts.join(' || ') : "'{}'::jsonb"} END AS data
     FROM inventory_records r WHERE r.is_deleted = FALSE AND r.is_decommissioned = FALSE ORDER BY r.id`, ks);
-  return buildInventoryIndex(rows, new Map(pages.map((p) => [p.id, p.fields])));
+  return buildInventoryIndex(rows, new Map(pages.map((p) => [p.id, p.fields])), await loadSharedGuestNames(q));
 }
 
-/** Match a discovered VM ({name, hostname?, ip, macs[]}) to an inventory asset: MAC first, then IP, then name (its name or its guest host name). */
+/** True when the VM and the record both have MAC addresses and share none: two different machines, whatever else they have in common. */
+function macsContradict(vm, rec, idx) {
+  const theirs = (idx.macsOf && idx.macsOf.get(rec)) || [];
+  const ours = (vm.macs || []).filter((m) => !isPlaceholderMac(m)).map(macKey).filter(Boolean);
+  return ours.length > 0 && theirs.length > 0 && !ours.some((m) => theirs.includes(m));
+}
+
+/**
+ * Match a discovered VM ({name, hostname?, ip, macs[]}) to an inventory asset: MAC first, then IP, then name.
+ *
+ * Name: the VM's own name is what the team called the machine, so it matches the record of that name (a different MAC is then reported as a difference). The
+ * guest host name (hostname) is only the name the operating system has, and every VM cloned from one template keeps the template's. A host name that only this VM
+ * reports names this machine, so it matches (a different MAC is reported as a difference). A host name that several VMs report matches a record only when nothing says
+ * they are two machines, i.e. when the VM and the record do not both have MAC addresses that share none. Without that rule, the record added for one clone
+ * ("Add to inventory" stores the guest host name as the record's Hostname) made every other clone of the template "in inventory".
+ */
 function matchVm(vm, idx) {
   for (const m of vm.macs || []) { const hit = idx.byMac.get(macKey(m)); if (hit) return { asset: hit, by: 'mac' }; }
   if (vm.ip && idx.byIp.has(vm.ip)) return { asset: idx.byIp.get(vm.ip), by: 'ip' };
   // the VM's full name against the record's full name, then against the record's name without notes; the VM's name without notes against the record's full name
-  const keys = nameKeys([vm.name, vm.hostname]);
-  for (const k of keys.full) { const hit = idx.byName.get(k) || (idx.byBare && idx.byBare.get(k)); if (hit) return { asset: hit, by: 'name' }; }
-  for (const k of keys.bare) { const hit = idx.byName.get(k); if (hit) return { asset: hit, by: 'name' }; }
+  const own = nameKeys([vm.name]);
+  for (const k of own.full) { const hit = idx.byName.get(k) || (idx.byBare && idx.byBare.get(k)); if (hit) return { asset: hit, by: 'name' }; }
+  for (const k of own.bare) { const hit = idx.byName.get(k); if (hit) return { asset: hit, by: 'name' }; }
+  // the guest host name: the same order, but the first record that is not a different machine
+  const guest = nameKeys([vm.hostname]);
+  const shared = !idx.sharedGuest || [...guest.full, ...guest.bare].some((k) => idx.sharedGuest.has(k));
+  const ok = (r) => !shared || !macsContradict(vm, r, idx);
+  for (const k of guest.full) { const hit = [...((idx.allByName && idx.allByName.get(k)) || []), ...((idx.allByBare && idx.allByBare.get(k)) || [])].find(ok); if (hit) return { asset: hit, by: 'name' }; }
+  for (const k of guest.bare) { const hit = ((idx.allByName && idx.allByName.get(k)) || []).find(ok); if (hit) return { asset: hit, by: 'name' }; }
   return null;
 }
 
@@ -159,4 +200,4 @@ function redact(c, user) {
     issues: c.issues.length ? ['Differs from an inventory record on a page you cannot open'] : [] };
 }
 
-module.exports = { loadInventoryIndex, buildInventoryIndex, matchVm, classify, redact, macKey, nameKeys };
+module.exports = { loadInventoryIndex, loadSharedGuestNames, buildInventoryIndex, matchVm, classify, redact, macKey, nameKeys };
