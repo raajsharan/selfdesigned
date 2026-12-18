@@ -84,3 +84,11 @@ CREATE TABLE IF NOT EXISTS proxmox_nodes (
   collected_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (server_id, remote, node)
 );
+
+-- The node's IPv4 address, read at discovery time so the Filled tab can show the "Host IP Address" of a VM whose host has no inventory record. ip_from says where it came from:
+-- 'node network' (the node's management interface), 'cluster status', 'remote config' (Datacenter Manager: the address the remote was added with) or 'server address' (the only node, reached by IP).
+-- Best effort: empty when nothing could be read; the last known address is kept (for 14 days since ip_at, and only while nothing as good is read) when a later discovery cannot read it. A database that already has proxmox_nodes gets the columns here.
+-- ip_at is when the address was last read from the node (a kept address keeps its old time, so it can expire).
+ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64);
+ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_from VARCHAR(32);
+ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_at TIMESTAMPTZ;

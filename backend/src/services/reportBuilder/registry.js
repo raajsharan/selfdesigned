@@ -136,12 +136,13 @@ const vmwareHosts = {
 };
 const proxmoxNodes = {
   key: 'proxmox-nodes', label: 'Proxmox nodes', group: 'Discovery', access: 'proxmox',
-  description: 'Proxmox nodes read by Proxmox Discovery: CPU model, capacity and use, VM count, uptime.',
+  description: 'Proxmox nodes read by Proxmox Discovery: IP address, CPU model, capacity and use, VM count, uptime.',
   from: 'proxmox_nodes n JOIN proxmox_servers s ON s.id = n.server_id '   // (the VM count is a grouped join: see vmware-hosts)
     + `LEFT JOIN (SELECT v.server_id AS sid, v.remote AS rm, v.node AS nd, COUNT(*) AS c FROM proxmox_vms v JOIN proxmox_servers sv ON sv.id = v.server_id WHERE NOT v.is_template AND ${seen('v', 'sv')} GROUP BY v.server_id, v.remote, v.node) vc ON vc.sid = n.server_id AND vc.rm = n.remote AND vc.nd = n.node`,
   where: ['TRUE'], identity: "(n.server_id::text || ':' || n.remote || ':' || n.node)",
   fields: [
     text('name', 'Name', "CASE WHEN n.remote <> '' THEN n.remote || ' / ' || n.node ELSE n.node END"), text('remote', 'Remote (Datacenter Manager)', "NULLIF(n.remote, '')"),
+    text('ip', 'IP address', 'n.ip_address'), text('node_ip_from', 'Node IP source', 'n.ip_from'),   // read from the node at discovery (best effort): empty when it could not be read. Not `ip_from`: that key means "MAC mapping / Discovery" in the VM sources, and a report on both would merge the two
     text('host_state', 'Node state', 'n.status'), text('model', 'Model (CPU model)', 'n.cpu_model'),
     num('cpu_cores', 'CPU cores', 'n.cpu_cores'), num('cpu_used_pct', 'CPU used (%)', pct('n.cpu_used', 'n.cpu_cores')),
     num('mem_mb_total', 'Memory capacity (MB)', 'n.mem_mb_total'), num('mem_mb_used', 'Memory used (MB)', 'n.mem_mb_used'), num('mem_used_pct', 'Memory used (%)', pct('n.mem_mb_used', 'n.mem_mb_total')),

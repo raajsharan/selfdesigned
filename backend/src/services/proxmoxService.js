@@ -118,19 +118,144 @@ function nodeRow(remote, item, st, stor) {
   const up = num(s && s.uptime !== undefined ? s.uptime : item.uptime);
   return { remote: clip(remote, 128) || '', node: String(item.node).slice(0, 128), status: state, cpu_model: clip(s && s.cpuinfo && s.cpuinfo.model, 255),
     cpu_cores: down ? null : cores, cpu_used: !down && cores !== null && load !== null ? Math.round(load * cores * 1000) / 1000 : null,
-    mem_mb_total: down ? null : mb(mem.total), mem_mb_used: down ? null : mb(mem.used), storages: storagesOf(stor), uptime_s: down || up === null ? null : Math.round(up) };
+    mem_mb_total: down ? null : mb(mem.total), mem_mb_used: down ? null : mb(mem.used), storages: storagesOf(stor), uptime_s: down || up === null ? null : Math.round(up), ip_address: null, ip_from: null };
 }
 
-/** Proxmox VE: the nodes of the cluster the server belongs to. null when the list could not be read (the stored nodes are then kept). */
-async function pveNodes(server) {
-  const list = await pve(server, '/nodes', true).catch(() => null);
-  if (!Array.isArray(list)) return null;
-  return inChunks(list.filter((n) => n && n.node), 4, async (n) => {
-    const online = n.status === 'online'; const name = encodeURIComponent(n.node);
-    const st = online ? await pve(server, `/nodes/${name}/status`, true).catch(() => null) : null;
-    const stor = online ? await pve(server, `/nodes/${name}/storage`, true).catch(() => null) : null;
-    return nodeRow('', n, st, stor);
+// ---- The IP address of each node (the "Host IP Address" of the Filled tab). IPv4 literals only; every read is best effort: a login that may not read a route, a route that does not exist or an answer of another shape leaves the IP empty and never fails a discovery.
+/** The IPv4 address `v` is ("10.1.2.3"), normalised, or null: four parts of 0-255 without leading zeros. 0.x.x.x (0.0.0.0 included), loopback (127.x), link-local (169.254.x), multicast and reserved (224 and up) are no address of a host; an IPv6 address or a name gives null. */
+function validIpv4(v) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(typeof v === 'string' ? v.trim() : '');
+  if (!m) return null;
+  const parts = m.slice(1);
+  if (parts.some((p) => Number(p) > 255 || (p.length > 1 && p[0] === '0'))) return null;
+  const [a, b] = parts.map(Number);
+  if (a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224) return null;
+  return parts.map(Number).join('.');
+}
+
+/**
+ * The management address of a node from its GET /nodes/{node}/network answer (items: iface, type, address, cidr, gateway, active ...): among the interfaces that are up and have an IPv4 address, the one that carries
+ * a gateway (normally vmbr0); when none has a gateway the interface named vmbr0. Otherwise null: there is no guess by list order (the first bridge, bond or ethernet device could be a storage or cluster network),
+ * so the node's entry in /cluster/status is asked next. The list is built from the interfaces file, so it also holds interfaces that are down or only staged: when any interface says whether it is up (`active`),
+ * one that is not marked up is skipped; when none does (an answer of another shape), every interface counts as up.
+ */
+function pickNetworkIp(list) {
+  const items = (Array.isArray(list) ? list : []).filter((x) => x && typeof x === 'object');
+  const states = items.some((x) => x.active !== undefined && x.active !== null);
+  const up = [];
+  for (const x of items) {
+    const ip = validIpv4(x.address) || validIpv4(String(x.cidr || '').split('/')[0]);
+    if (ip && (!states || flag(x.active))) up.push({ x, ip });
+  }
+  const hit = up.find(({ x }) => validIpv4(x.gateway)) || up.find(({ x }) => x.iface === 'vmbr0');
+  return hit ? hit.ip : null;
+}
+
+/** Map(node name -> IPv4) from GET /cluster/status: the entries of type "node" carry the name and the address of the cluster link (which can differ from the management address). */
+function clusterIps(status) {
+  const out = new Map();
+  for (const x of Array.isArray(status) ? status : []) {
+    if (!x || typeof x !== 'object' || x.type !== 'node' || !x.name) continue;
+    const ip = validIpv4(x.ip);
+    if (ip && !out.has(String(x.name))) out.set(String(x.name), ip);
+  }
+  return out;
+}
+
+/** The host name one configured node of a Datacenter Manager remote has: from an object ({ hostname, fingerprint }) or from a property string ("hostname=10.1.2.3,fingerprint=AA:BB:..."; a first item without a key counts as the host name). A ":port" is cut off. null when there is none. */
+function remoteHostname(item) {
+  let host = null;
+  if (item && typeof item === 'object') host = item.hostname;
+  else if (typeof item === 'string') {
+    const parts = item.split(',').map((p) => p.trim());
+    const named = parts.find((p) => /^hostname\s*=/.test(p));
+    host = named ? named.replace(/^hostname\s*=/, '') : parts[0] && !parts[0].includes('=') ? parts[0] : null;
+  }
+  const t = clip(host, 255);
+  return t ? t.replace(/:\d+$/, '') : null;
+}
+
+/** Map(remote id -> [configured host names]) from GET /remotes/remote of a Datacenter Manager (the Proxmox VE remotes; each lists its nodes as objects or property strings). */
+function parseRemoteNodes(list) {
+  const out = new Map();
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r !== 'object') continue;
+    const id = clip(r.id !== undefined ? r.id : r.remote !== undefined ? r.remote : r.name, 128);
+    if (!id || /^pbs$/i.test(String(r.type || r.ty || ''))) continue;
+    const nodes = Array.isArray(r.nodes) ? r.nodes : typeof r.nodes === 'string' ? [r.nodes] : [];
+    out.set(id, nodes.map(remoteHostname).filter(Boolean));
+  }
+  return out;
+}
+
+/** The address a remote was added with, when it can only be its one node: the remote has exactly one node in the resources list (`nodeCount`) and exactly one configured host name, an IPv4 literal. */
+function remoteConfigIp(hostnames, nodeCount) {
+  if (nodeCount !== 1 || !Array.isArray(hostnames) || hostnames.length !== 1) return null;
+  return validIpv4(hostnames[0]);
+}
+
+/** Proxmox VE: gives the nodes that have no IP yet the one of /cluster/status (`cluster`: Map name -> ip), then, when the server has a single node, the server's own address when that is an IPv4 literal. Pure. */
+function fillPveIps(rows, cluster, serverHost) {
+  const single = rows.length === 1 ? validIpv4(serverHost) : null;
+  return rows.map((r) => {
+    if (r.ip_address) return r;
+    const c = cluster instanceof Map ? cluster.get(r.node) : null;
+    if (c) return { ...r, ip_address: c, ip_from: 'cluster status' };
+    return single ? { ...r, ip_address: single, ip_from: 'server address' } : r;
   });
+}
+
+/** Datacenter Manager: gives the nodes that have no IP yet the address their remote was configured with (see remoteConfigIp; `remotes` is the Map of parseRemoteNodes). The server's own address is the PDM's, never a node's. Pure. */
+function fillPdmIps(rows, remotes) {
+  const count = new Map();
+  for (const r of rows) count.set(r.remote, (count.get(r.remote) || 0) + 1);
+  return rows.map((r) => {
+    if (r.ip_address) return r;
+    const ip = remoteConfigIp(remotes instanceof Map ? remotes.get(r.remote) : null, count.get(r.remote));
+    return ip ? { ...r, ip_address: ip, ip_from: 'remote config' } : r;
+  });
+}
+
+/** Where an address was read from, best first: the management interface of the node, the address a Datacenter Manager remote was added with, the cluster link address of /cluster/status, the server's own address. */
+const IP_RANK = { 'node network': 4, 'remote config': 3, 'cluster status': 2, 'server address': 1 };
+const ipRank = (from) => IP_RANK[from] || 0;
+const IP_KEEP_MS = 14 * 24 * 3600 * 1000;   // a stored address is kept this long after it was last read, then let go (the node may have been re-addressed, or the server pointed at another machine)
+
+/**
+ * What was known stays, as long as nothing as good is read: a node keeps the stored IP (with where it came from and when it was read) of the same (remote, node) when this run read no IP for it, or read one from a
+ * LOWER-ranked source (IP_RANK): a failed /network read, or a node that is offline, must not swap the management address for the cluster link address. An IP from a source of the same or a higher rank replaces it, so a node
+ * that was re-addressed follows. A stored IP is kept for IP_KEEP_MS after it was last read, never longer; one stored without a read time is not kept. Every returned row has `ip_at`: when its IP was read (null without an IP).
+ * `stored`: [{ remote, node, ip_address, ip_from, ip_at }]; `now`: ms since the epoch. Pure.
+ */
+function keepKnownIps(nodes, stored, now = Date.now()) {
+  const keyOf = (o) => `${o.remote || ''}\u0001${o.node}`;
+  const known = new Map();
+  for (const o of Array.isArray(stored) ? stored : []) {
+    const ip = o ? validIpv4(o.ip_address) : null; const at = o && o.ip_at ? new Date(o.ip_at).getTime() : NaN;
+    if (ip && now - at <= IP_KEEP_MS) known.set(keyOf(o), { ip_address: ip, ip_from: o.ip_from || null, ip_at: new Date(at) });   // (NaN: no read time, not kept)
+  }
+  return nodes.map((n) => {
+    const kept = known.get(keyOf(n));
+    if (kept && (!validIpv4(n.ip_address) || ipRank(n.ip_from) < ipRank(kept.ip_from))) return { ...n, ...kept };
+    return { ...n, ip_at: validIpv4(n.ip_address) ? new Date(now) : null };
+  });
+}
+
+/**
+ * Proxmox VE: the nodes of the cluster the server belongs to. null when the list could not be read (the stored nodes are then kept).
+ * Each node's IP (best effort, see fillPveIps): the management interface of GET /nodes/{node}/network (online nodes), else its entry in GET /cluster/status (read once, only when a node still has no IP), else the server's own address when it has a single node.
+ */
+async function pveNodes(server, get = pve) {   // (`get`: how a route is read; the tests give another)
+  const list = await get(server, '/nodes', true).catch(() => null);
+  if (!Array.isArray(list)) return null;
+  const rows = await inChunks(list.filter((n) => n && n.node), 4, async (n) => {
+    const online = n.status === 'online'; const name = encodeURIComponent(n.node);
+    const [st, stor, net] = online ? await Promise.all(['status', 'storage', 'network'].map((r) => get(server, `/nodes/${name}/${r}`, true).catch(() => null))) : [null, null, null];   // in parallel: a hung node costs one timeout, not three
+    const ip = pickNetworkIp(net);
+    return { ...nodeRow('', n, st, stor), ip_address: ip, ip_from: ip ? 'node network' : null };
+  });
+  const cluster = rows.some((r) => !r.ip_address) ? clusterIps(await get(server, '/cluster/status', true).catch(() => null)) : null;
+  return fillPveIps(rows, cluster, server.host);
 }
 
 /**
@@ -149,7 +274,11 @@ async function pdmStorageContent(server, remote, node) {
   return found;
 }
 
-/** Proxmox Datacenter Manager: the node and storage entries that /resources/list carries for every remote, plus (best effort) the status of each node for its CPU model and the content types of its storages. */
+/**
+ * Proxmox Datacenter Manager: the node and storage entries that /resources/list carries for every remote, plus (best effort) the status of each node for its CPU model and the content types of its storages.
+ * Each node's IP (best effort, written against the PDM source, not verified against a real PDM): the management interface of GET /pve/remotes/{remote}/nodes/{node}/network, else (a remote with a single node) the address the remote was added
+ * with, from GET /remotes/remote (read once, only when a node still has no IP). The server's own address is the Datacenter Manager's, so it is never used for a node.
+ */
 async function pdmNodes(server, remotes) {
   const jobs = [];
   for (const rr of remotes || []) {
@@ -158,14 +287,17 @@ async function pdmNodes(server, remotes) {
     const storages = res.filter((x) => x && /storage$/i.test(String(x.type || '')));
     for (const n of res) if (n && n.node && /node$/i.test(String(n.type || ''))) jobs.push({ remote: rr.remote, n, stor: storages.filter((x) => x.node === n.node) });
   }
-  return inChunks(jobs, 4, async ({ remote, n, stor }) => {
+  const rows = await inChunks(jobs, 4, async ({ remote, n, stor }) => {
     const read = n.status === 'online' || n.status === undefined;   // a node that is down is not asked
-    const [st, content] = read ? await Promise.all([
+    const [st, content, net] = read ? await Promise.all([
       pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}/status`, true).catch(() => null),
-      pdmStorageContent(server, remote, n.node).catch(() => new Map())]) : [null, new Map()];
+      pdmStorageContent(server, remote, n.node).catch(() => new Map()),
+      pve(server, `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}/network`, true).catch(() => null)]) : [null, new Map(), null];
     const typed = stor.map((x) => (content.has(String(x.storage)) ? { ...x, content: content.get(String(x.storage)) } : x));
-    return nodeRow(remote, n, st && typeof st === 'object' ? st : null, typed);
+    const ip = pickNetworkIp(net);
+    return { ...nodeRow(remote, n, st && typeof st === 'object' ? st : null, typed), ip_address: ip, ip_from: ip ? 'node network' : null };
   });
+  return rows.some((r) => !r.ip_address) ? fillPdmIps(rows, parseRemoteNodes(await pve(server, '/remotes/remote', true).catch(() => null))) : rows;
 }
 
 /**
@@ -253,12 +385,15 @@ async function discover(serverId) {
         for (const s of v.snapshots) await c.query('INSERT INTO proxmox_snapshots (vm_id, name, description, created_at) VALUES ($1,$2,$3,$4)', [r[0].id, s.name, s.description, s.created_at]);
       }
       if (Array.isArray(vms.nodes)) {   // the nodes as they are now (null: they could not be read this time, the stored ones stay)
+        // A node whose IP could not be read this time (or only from a lower-ranked source) keeps the stored one for a while, see keepKnownIps: read before the rows are replaced.
+        const { rows: stored } = await c.query('SELECT remote, node, ip_address, ip_from, ip_at FROM proxmox_nodes WHERE server_id = $1', [serverId]);
+        const nodes = keepKnownIps(vms.nodes, stored);
         await c.query('DELETE FROM proxmox_nodes WHERE server_id = $1', [serverId]);
-        for (const n of vms.nodes) {
+        for (const n of nodes) {
           await c.query(
-            `INSERT INTO proxmox_nodes (server_id, remote, node, status, cpu_model, cpu_cores, cpu_used, mem_mb_total, mem_mb_used, storages, uptime_s, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
+            `INSERT INTO proxmox_nodes (server_id, remote, node, status, cpu_model, cpu_cores, cpu_used, mem_mb_total, mem_mb_used, storages, uptime_s, ip_address, ip_from, ip_at, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now())
              ON CONFLICT (server_id, remote, node) DO NOTHING`,
-            [serverId, n.remote, n.node, n.status, n.cpu_model, n.cpu_cores, n.cpu_used, n.mem_mb_total, n.mem_mb_used, JSON.stringify(n.storages || []), n.uptime_s]);
+            [serverId, n.remote, n.node, n.status, n.cpu_model, n.cpu_cores, n.cpu_used, n.mem_mb_total, n.mem_mb_used, JSON.stringify(n.storages || []), n.uptime_s, n.ip_address || null, n.ip_address ? n.ip_from || null : null, n.ip_address ? n.ip_at || null : null]);
         }
       }
       const partly = vms.warnings && vms.warnings.length ? `Read, but not everything: ${vms.warnings.join('; ')}`.slice(0, 500) : null;   // a Datacenter Manager remote that could not be read
@@ -273,4 +408,5 @@ async function discover(serverId) {
 }
 
 async function test(server) { await pve(server, '/version'); return true; }
-module.exports = { discover: require('./discoveryRunning').track('proxmox', discover), test };
+module.exports = { discover: require('./discoveryRunning').track('proxmox', discover), test,
+  _internals: { validIpv4, pickNetworkIp, clusterIps, remoteHostname, parseRemoteNodes, remoteConfigIp, fillPveIps, fillPdmIps, keepKnownIps, nodeRow, IP_RANK, IP_KEEP_MS, pveNodes } };   // for the tests

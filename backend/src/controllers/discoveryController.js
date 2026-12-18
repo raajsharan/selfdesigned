@@ -11,6 +11,7 @@ const teams = require('../services/teamsNotificationService');
 const { loadInventoryIndex, classify, redact, macKey } = require('../services/reconcileService');
 const addFields = require('../services/addFieldsService');
 const { parentList } = require('../utils/dropdownParents');
+const { pickHostIp, proxmoxHostLabel, proxmoxHostSql, nodeIpKey, proxmoxSingleHost } = require('../utils/hostIp');
 
 const MISSING = "(v.last_seen < COALESCE(s.last_discovery_at, now()) - interval '1 minute')";
 const TYPES = {
@@ -28,7 +29,7 @@ const TYPES = {
     needs: (b) => ((b.username && b.password) || (b.token_id && b.token_secret) ? null : 'Enter the username and password, or an API token ID and secret'),
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
-      v.cpu_count, v.memory_mb, (CASE WHEN v.remote <> '' THEN v.remote || ' / ' || COALESCE(v.node, '') ELSE v.node END) AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
+      v.cpu_count, v.memory_mb, ${proxmoxHostSql('v.remote', 'v.node')} AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
       v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
@@ -91,6 +92,8 @@ module.exports = function buildDiscoveryController(typeKey) {
       v.push(req.params.id);
       const { rows } = await db.query(`UPDATE ${T.serversTable} SET ${sets.join(', ')} WHERE id = $${v.length} RETURNING *`, v);
       if (!rows[0]) throw notFound('Server not found');
+      // Pointed at another machine: the node addresses read from the old one are not the new one's (a node of the same name, such as the default "pve", would keep the old address). The next discovery reads them again.
+      if (typeKey === 'proxmox' && ['host', 'port'].some((c) => req.body[c] !== undefined && !same(c))) await db.query('UPDATE proxmox_nodes SET ip_address = NULL, ip_from = NULL, ip_at = NULL WHERE server_id = $1', [rows[0].id]);
       audit(req, 'update', `${typeKey}_server`, rows[0].id, { name: rows[0].name });
       res.json(secretOf(rows[0]));
     },
@@ -266,15 +269,27 @@ module.exports = function buildDiscoveryController(typeKey) {
     // The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page; see utils/hostRecords.js.
     const { loadHostRecords, hostKeys } = require('../utils/hostRecords'); const hostRecs = await loadHostRecords(req.user);
     const servers = new Map((await db.query(`SELECT id, host${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
-    const nodes = typeKey === 'proxmox' ? new Map((await db.query(`SELECT server_id, COUNT(DISTINCT host)::int n FROM (${T.view}) t GROUP BY server_id`)).rows.map((r) => [r.server_id, r.n])) : null;
-    const hostInfo = (v) => {   // { ip, department, location, owner, record_page, tried } of the host the VM runs on
-      const h = v.host; if (!h) return { ip: null, tried: [] };
+    // Proxmox only, per server: how many nodes it really has (proxmox_nodes, read at discovery), how many distinct host strings its VMs show (the stand-in when the nodes could not be read) and whether it is a
+    // Datacenter Manager (its VMs carry a remote): see proxmoxSingleHost. A server with one VM-hosting node is not necessarily a server with one node (a cluster whose VMs all run on one node).
+    const px = typeKey === 'proxmox' ? new Map() : null;
+    if (px) {
+      const at = (id) => { if (!px.has(id)) px.set(id, { nodes: 0, vmHosts: 0, pdm: false }); return px.get(id); };
+      for (const r of (await db.query(`SELECT server_id, COUNT(DISTINCT host)::int n FROM (${T.view}) t GROUP BY server_id`)).rows) at(r.server_id).vmHosts = r.n;
+      for (const r of (await db.query('SELECT server_id, COUNT(*)::int n FROM proxmox_nodes GROUP BY server_id')).rows) at(r.server_id).nodes = r.n;
+      for (const r of (await db.query("SELECT DISTINCT server_id FROM proxmox_vms WHERE remote <> ''")).rows) at(r.server_id).pdm = true;
+    }
+    // Proxmox only: the address read from each node at discovery (proxmox_nodes.ip_address, and the route that gave it), by server and the host string the view builds ("remote / node", or the node).
+    const nodeIps = typeKey === 'proxmox' ? new Map((await db.query('SELECT server_id, remote, node, ip_address, ip_from FROM proxmox_nodes WHERE ip_address IS NOT NULL')).rows.map((r) => [nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node)), { ip: r.ip_address, from: r.ip_from }])) : null;
+    const hostInfo = (v) => {   // { ip, ip_from, ip_via, department, location, owner, record_page, tried } of the host the VM runs on
+      const h = v.host; if (!h) return { ip: null, ip_from: null, ip_via: null, tried: [] };
       const s = servers.get(v.server_id);
-      const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && nodes.get(v.server_id) === 1) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
+      const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && proxmoxSingleHost(px.get(v.server_id))) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
       const keys = hostKeys({ name: h, standalone: !!standalone, serverHost: standalone });   // the server's address first for a standalone host; a default name (localhost.localdomain) never
       const r = hostRecs.find(keys);
-      const ip = IPV4.test(h) ? h : r && r.ip_address ? r.ip_address : standalone || null;
-      return { ip, tried: [h, ...(standalone && standalone !== h ? [standalone] : [])], ...(r ? { department: hostRecs.detail(r, 'department'), location: hostRecs.detail(r, 'location'), owner: hostRecs.detail(r, 'owner'), record_page: r.slug } : {}) };
+      // host name, then the inventory record (it wins over the discovered address), then the address read from the node, then the server's own address
+      const d = nodeIps && nodeIps.get(nodeIpKey(v.server_id, h));
+      const { ip, from, via } = pickHostIp({ host: h, recordIp: r && r.ip_address, discoveredIp: d && d.ip, discoveredVia: d && d.from, standaloneIp: standalone });
+      return { ip, ip_from: from, ip_via: via, tried: [h, ...(standalone && standalone !== h ? [standalone] : [])], ...(r ? { department: hostRecs.detail(r, 'department'), location: hostRecs.detail(r, 'location'), owner: hostRecs.detail(r, 'owner'), record_page: r.slug } : {}) };
     };
     const idx = await loadInventoryIndex();
     const out = rows.map((v) => {
@@ -285,7 +300,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       const hi = hostInfo(v);
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
         inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null,
-        ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip,
+        ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip, host_ip_from: hi.ip_from, host_ip_via: hi.ip_via,
         host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
     return { rows: out, total };
@@ -336,7 +351,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     const hit = pick(vers.filter((x) => { const ps = parentList(x.parent_value, known); return !ps.length || !os_type || ps.some((p) => p.toLowerCase() === os_type.toLowerCase()); })) || pick(vers);
     res.json({
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
-      server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
+      server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, host_ip_from: v.host_ip_from, host_ip_via: v.host_ip_via, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
       cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried,
       power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
       fields: await addFields.forDialog(),   // the fields the dialog shows, in order (Administration > Add-to-Inventory Fields)
