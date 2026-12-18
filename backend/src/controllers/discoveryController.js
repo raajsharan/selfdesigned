@@ -11,7 +11,7 @@ const teams = require('../services/teamsNotificationService');
 const { loadInventoryIndex, classify, redact, macKey } = require('../services/reconcileService');
 const addFields = require('../services/addFieldsService');
 const { parentList } = require('../utils/dropdownParents');
-const { pickHostIp, proxmoxHostLabel, proxmoxHostSql, nodeIpKey, proxmoxSingleHost } = require('../utils/hostIp');
+const { proxmoxHostLabel, proxmoxHostSql, nodeIpKey, sharedHosts, SHARED_HOSTS_SQL, proxmoxSingleHost } = require('../utils/hostIp');
 
 const MISSING = "(v.last_seen < COALESCE(s.last_discovery_at, now()) - interval '1 minute')";
 const TYPES = {
@@ -267,8 +267,8 @@ module.exports = function buildDiscoveryController(typeKey) {
     // assigned user the VM inherits. The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page.
     // The host's record in the inventory (pages this user may open) gives its IP address and the department, location and assigned user the VM inherits.
     // The host's record on the "Virtual Env. Records" page wins over a record of the same host on another page; see utils/hostRecords.js.
-    const { loadHostRecords, hostKeys } = require('../utils/hostRecords'); const hostRecs = await loadHostRecords(req.user);
-    const servers = new Map((await db.query(`SELECT id, host${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
+    const { loadHostRecords, describeHost } = require('../utils/hostRecords'); const hostRecs = await loadHostRecords(req.user);
+    const servers = new Map((await db.query(`SELECT id, host, enabled${typeKey === 'vmware' ? ', is_standalone_esxi' : ''} FROM ${T.serversTable}`)).rows.map((s) => [s.id, s]));
     // Proxmox only, per server: how many nodes it really has (proxmox_nodes, read at discovery), how many distinct host strings its VMs show (the stand-in when the nodes could not be read) and whether it is a
     // Datacenter Manager (its VMs carry a remote): see proxmoxSingleHost. A server with one VM-hosting node is not necessarily a server with one node (a cluster whose VMs all run on one node).
     const px = typeKey === 'proxmox' ? new Map() : null;
@@ -280,16 +280,15 @@ module.exports = function buildDiscoveryController(typeKey) {
     }
     // Proxmox only: the address read from each node at discovery (proxmox_nodes.ip_address, and the route that gave it), by server and the host string the view builds ("remote / node", or the node).
     const nodeIps = typeKey === 'proxmox' ? new Map((await db.query('SELECT server_id, remote, node, ip_address, ip_from FROM proxmox_nodes WHERE ip_address IS NOT NULL')).rows.map((r) => [nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node)), { ip: r.ip_address, from: r.ip_from }])) : null;
-    const hostInfo = (v) => {   // { ip, ip_from, ip_via, department, location, owner, record_page, tried } of the host the VM runs on
-      const h = v.host; if (!h) return { ip: null, ip_from: null, ip_via: null, tried: [] };
+    // Proxmox only: the node names and node addresses that more than one host carries (the installer default "pve" is the node of many servers and remotes; two sites can both use 10.0.0.0/24). Such a name or address says nothing
+    // about WHICH host a VM runs on, so it is not looked up by (a name that is shared can then only be told by the node's address). One host is one (server, remote, node) of proxmox_nodes or of the hosts of the VMs; a switched-off
+    // server and a VM that is no longer seen do not keep a name shared for a VM that is there, see sharedHosts.
+    const shared = typeKey === 'proxmox' ? sharedHosts((await db.query(SHARED_HOSTS_SQL)).rows) : null;
+    const hostInfo = (v) => {   // { ip, ip_from, ip_via, department, location, owner, record_page, tried, note } of the host the VM runs on: see describeHost (utils/hostRecords.js)
       const s = servers.get(v.server_id);
       const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && proxmoxSingleHost(px.get(v.server_id))) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
-      const keys = hostKeys({ name: h, standalone: !!standalone, serverHost: standalone });   // the server's address first for a standalone host; a default name (localhost.localdomain) never
-      const r = hostRecs.find(keys);
-      // host name, then the inventory record (it wins over the discovered address), then the address read from the node, then the server's own address
-      const d = nodeIps && nodeIps.get(nodeIpKey(v.server_id, h));
-      const { ip, from, via } = pickHostIp({ host: h, recordIp: r && r.ip_address, discoveredIp: d && d.ip, discoveredVia: d && d.from, standaloneIp: standalone });
-      return { ip, ip_from: from, ip_via: via, tried: [h, ...(standalone && standalone !== h ? [standalone] : [])], ...(r ? { department: hostRecs.detail(r, 'department'), location: hostRecs.detail(r, 'location'), owner: hostRecs.detail(r, 'owner'), record_page: r.slug } : {}) };
+      const sh = shared && (s && s.enabled && !v.is_missing ? shared.live : shared.all);
+      return describeHost({ typeKey, host: v.host, standalone, discovered: nodeIps && nodeIps.get(nodeIpKey(v.server_id, v.host)), sharedNames: sh && sh.names, sharedIps: sh && sh.ips }, hostRecs);   // (the stored node address is keyed by the host string of the view: "remote / node" under a Datacenter Manager)
     };
     const idx = await loadInventoryIndex();
     const out = rows.map((v) => {
@@ -301,7 +300,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
         inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null,
         ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip, host_ip_from: hi.ip_from, host_ip_via: hi.ip_via,
-        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
+        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, host_note: hi.note, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
     return { rows: out, total };
   };
@@ -352,7 +351,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, host_ip_from: v.host_ip_from, host_ip_via: v.host_ip_via, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
-      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried,
+      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried, host_note: v.host_note,
       power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
       fields: await addFields.forDialog(),   // the fields the dialog shows, in order (Administration > Add-to-Inventory Fields)
     });
