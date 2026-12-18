@@ -337,10 +337,28 @@ module.exports = function buildDiscoveryController(typeKey) {
     const t = String(s || '').toLowerCase().replace(/[_\s-]+/g, '');
     return /suspend|paused/.test(t) ? 'Suspended' : /^(powered)?off$|stopped|shutdown/.test(t) ? 'Powered Off' : /^(powered)?on$|running/.test(t) ? 'Powered On' : (s || null);
   };
+  /** "12d 3h 4m" from a number of seconds; nothing for a VM that is not running (0 or unknown). */
+  const fmtUptime = (s) => {
+    const n = Math.floor(Number(s));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const d = Math.floor(n / 86400); const h = Math.floor((n % 86400) / 3600); const m = Math.floor((n % 3600) / 60);
+    return [d ? d + 'd' : '', d || h ? h + 'h' : '', m + 'm'].filter(Boolean).join(' ');
+  };
+  /** The details of a discovered VM that the dialog offers beside the basics (all off until an admin turns them on): its snapshots, and for Hyper-V its generation, memory type and uptime. */
+  const vmExtras = async (id) => {
+    const hv = typeKey === 'hyperv';
+    const { rows } = await db.query(`SELECT v.snapshot_count, (SELECT MIN(s.created_at) FROM ${T.snapTable} s WHERE s.vm_id = v.id) AS oldest${hv ? ', v.generation, v.memory_type, v.uptime_s' : ''} FROM ${T.vmsTable} v WHERE v.id = $1`, [id]);
+    const r = rows[0] || {};
+    return {
+      snapshot_count: r.snapshot_count ?? null, oldest_snapshot: r.oldest ? new Date(r.oldest).toISOString().slice(0, 10) : null,
+      generation: hv ? r.generation ?? null : null, memory_type: hv ? r.memory_type || null : null, uptime: hv ? fmtUptime(r.uptime_s) : null,
+    };
+  };
   /** Everything about a discovered VM that the "Add to inventory" form can be filled with. */
   const inventoryDefaults = async (req, res) => {
     const { rows } = await filledRows(req, { vm_id: req.params.id }, 1, 0);
     const v = rows[0]; if (!v) throw notFound('VM not found');
+    const x = await vmExtras(v.id);
     const os_type = guessOsType(v.os) || null; const full = cleanOs(v.os);
     // OS version: the Dropdown Master value that the guest OS name contains (preferring the ones for this OS type), else the cleaned guest OS name.
     const vers = (await db.query("SELECT value, parent_value FROM dropdown_values WHERE category = 'os_version'")).rows;
@@ -353,6 +371,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, host_ip_from: v.host_ip_from, host_ip_via: v.host_ip_via, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
       cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried, host_note: v.host_note,
       power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
+      generation: x.generation, memory_type: x.memory_type, uptime: x.uptime, snapshot_count: x.snapshot_count, oldest_snapshot: x.oldest_snapshot, guest_os: v.os || null,
       fields: await addFields.forDialog(),   // the fields the dialog shows, in order (Administration > Add-to-Inventory Fields)
     });
   };
@@ -367,6 +386,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     if (page.kind !== 'records') throw bad('Choose a records page, not a view');
     if (!req.user.pages.has(pageKey(page.slug))) throw forbidden('You do not have access to that page');
     const mac = o.mac_address || (v.mac_addresses || [])[0];
+    const x = await vmExtras(v.id);
     const assertNotInInventory = (idx) => {
       const hit = classify({ name: v.name, hostname: v.guest_hostname, ip: o.ip_address || v.ip_address, macs: mac ? [mac] : [] }, idx);
       if (hit.status === 'not_in_inventory') return;
@@ -383,6 +403,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       department: o.department, location: o.location, asset_tag: o.asset_tag, assigned_user: o.assigned_user,
       os_version: o.os_version, host_name: o.host_name, host_ip: IPV4.test(String(o.host_ip || '')) ? o.host_ip : null, cpu_count: o.cpu_count, memory_gb: o.memory_gb, disk_gb: o.disk_gb,
       cluster: o.cluster, datacenter: o.datacenter, vm_folder: o.vm_folder ?? v.folder, discovery_server: o.discovery_server ?? v.server_name, vm_id: o.vm_id ?? v.ref,
+      generation: o.generation ?? x.generation, memory_type: o.memory_type ?? x.memory_type, uptime: o.uptime ?? x.uptime, snapshot_count: o.snapshot_count ?? x.snapshot_count, oldest_snapshot: o.oldest_snapshot ?? x.oldest_snapshot, guest_os: o.guest_os ?? (v.os || null),
     };
     const blank = (x) => x === undefined || x === null || String(x).trim() === '';
     for (const f of cfg) if (f.required && blank(values[f.key])) throw bad(`${f.label} is required`);

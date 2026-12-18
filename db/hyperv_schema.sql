@@ -67,3 +67,7 @@ CREATE TABLE IF NOT EXISTS hyperv_host_info (
 
 -- How the host was reached at the last discovery ("SSH", "WinRM (HTTPS 5986)" ...), shown as the port on the Topology tab.
 ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS last_via VARCHAR(64);
+
+-- Details the collection script reads of each VM that the Add-to-Inventory dialog can offer as additional fields (Administration > Add-to-Inventory Fields).
+ALTER TABLE hyperv_vms ADD COLUMN IF NOT EXISTS memory_type VARCHAR(16);   -- Dynamic / Static
+ALTER TABLE hyperv_vms ADD COLUMN IF NOT EXISTS uptime_s BIGINT;           -- seconds the VM had been running when it was read (0 when it was off)

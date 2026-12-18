@@ -111,15 +111,15 @@ async function discover(serverId) {
           const snaps = list(v.snapshots).filter((s) => s && s.name);
           const disk = Number(v.disk_gb);
           const { rows: r } = await c.query(
-            `INSERT INTO hyperv_vms (server_id, vm_guid, name, state, ip_address, mac_addresses, guest_os, guest_hostname, cpu_count, memory_mb, disk_gb, generation, snapshot_count, last_seen)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now())
+            `INSERT INTO hyperv_vms (server_id, vm_guid, name, state, ip_address, mac_addresses, guest_os, guest_hostname, cpu_count, memory_mb, disk_gb, generation, snapshot_count, memory_type, uptime_s, last_seen)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now())
              ON CONFLICT (server_id, vm_guid) DO UPDATE SET name = EXCLUDED.name, state = EXCLUDED.state,
                ip_address = COALESCE(EXCLUDED.ip_address, hyperv_vms.ip_address), ip_source = CASE WHEN EXCLUDED.ip_address IS NOT NULL THEN NULL ELSE hyperv_vms.ip_source END,
                mac_addresses = EXCLUDED.mac_addresses, guest_os = COALESCE(EXCLUDED.guest_os, hyperv_vms.guest_os), guest_hostname = COALESCE(EXCLUDED.guest_hostname, hyperv_vms.guest_hostname),
-               cpu_count = EXCLUDED.cpu_count, memory_mb = EXCLUDED.memory_mb, disk_gb = EXCLUDED.disk_gb, generation = EXCLUDED.generation, snapshot_count = EXCLUDED.snapshot_count, last_seen = now()
+               cpu_count = EXCLUDED.cpu_count, memory_mb = EXCLUDED.memory_mb, disk_gb = EXCLUDED.disk_gb, generation = EXCLUDED.generation, snapshot_count = EXCLUDED.snapshot_count, memory_type = COALESCE(EXCLUDED.memory_type, hyperv_vms.memory_type), uptime_s = COALESCE(EXCLUDED.uptime_s, hyperv_vms.uptime_s), last_seen = now()
              RETURNING id`,
-            [serverId, text(v.guid, 64), text(v.name, 255), text(v.state, 32), ip, macs, text(v.os, 255), text(v.fqdn, 255), int(v.cpu), int(v.memory_mb || v.memory_startup_mb),
-              Number.isFinite(disk) && disk >= 0 && disk < 1e7 ? disk : null, int(v.generation), snaps.length]);
+            [serverId, text(v.guid, 64), text(v.name, 255), text(v.state, 32), ip, macs, text(v.os, 255), text(v.host_name || v.fqdn, 255), int(v.cpu), int(v.memory_mb || v.memory_startup_mb),
+              Number.isFinite(disk) && disk >= 0 && disk < 1e7 ? disk : null, int(v.generation), snaps.length, /^(dynamic|static)$/i.test(String(v.memory_type || '')) ? String(v.memory_type)[0].toUpperCase() + String(v.memory_type).slice(1).toLowerCase() : null, int(v.uptime_s)]);
           await c.query('DELETE FROM hyperv_snapshots WHERE vm_id = $1', [r[0].id]);
           for (const s of snaps.slice(0, 200)) { const when = s.created ? new Date(s.created) : null; await c.query('INSERT INTO hyperv_snapshots (vm_id, name, created_at) VALUES ($1,$2,$3)', [r[0].id, text(s.name, 255), when && !Number.isNaN(when.getTime()) ? when : null]); }
         }

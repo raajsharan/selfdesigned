@@ -39,7 +39,8 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
       form.setFieldsValue({ vm_name: d.name, hostname: d.hostname, ip_address: d.ip_address || undefined, mac_address: d.mac_address || undefined, os_type: d.os_type || undefined, os_version: d.os_version || undefined,
         server_status: d.server_status, power_state: d.power_state || undefined, host_name: d.host_name || undefined, host_ip: d.host_ip || undefined, cpu_count: d.cpu_count || undefined, memory_gb: d.memory_gb || undefined,
         cluster: d.cluster || undefined, datacenter: d.datacenter || undefined, department: d.department || undefined, location: d.location || undefined,
-        disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined, vm_folder: d.vm_folder || undefined, discovery_server: d.discovery_server || undefined, vm_id: d.vm_id || undefined });
+        disk_gb: d.disk_gb ? Number(d.disk_gb) : undefined, assigned_user: d.assigned_user || undefined, vm_folder: d.vm_folder || undefined, discovery_server: d.discovery_server || undefined, vm_id: d.vm_id || undefined,
+        generation: d.generation ?? undefined, memory_type: d.memory_type || undefined, uptime: d.uptime || undefined, snapshot_count: d.snapshot_count ?? undefined, oldest_snapshot: d.oldest_snapshot || undefined, guest_os: d.guest_os || undefined });
       fillTag(form.getFieldValue('page'), d.department);
     }).catch((e) => { if (mine !== defReq.current) return; const m = errMsg(e); setLoadErr(m); message.error(m); }).finally(() => { if (mine === defReq.current) setLoading(false); });
   }, [type, vm, form, message, fillTag]);

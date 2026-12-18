@@ -22,7 +22,8 @@
     "test:weekly-status-pure": "node --test test/weekly-status-pure.test.js",
     "test:db": "node --test --test-concurrency=1 test/db-resilience.test.js",
     "test:match": "node --test test/inventory-match.test.js",
-    "test:proxmox-host-ip": "node --test test/proxmox-host-ip.test.js"
+    "test:proxmox-host-ip": "node --test test/proxmox-host-ip.test.js",
+    "test:add-fields": "node --test test/add-fields-catalog.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

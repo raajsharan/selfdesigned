@@ -36,6 +36,13 @@ const CATALOG = [
   { key: 'vm_folder', label: 'VM folder', input: 'text', off: true, names: /^(vm)?folder$/, goes: 'Folder or VM Folder' },
   { key: 'discovery_server', label: 'Discovery server', input: 'text', off: true, names: /^(vcenter|vcenterserver|discoveryserver|managementserver|managedby)$/, goes: 'vCenter, Discovery Server or Managed By' },
   { key: 'vm_id', label: 'VM ID', input: 'text', off: true, names: /^(vmid|moid|moref|vmreference)$/, goes: 'VM ID, MoRef or MOID' },
+  // More of what a discovered VM can supply, for a page that has a field of that name. Hyper-V gives all of them; VMware and Proxmox give the snapshot ones.
+  { key: 'generation', label: 'Generation', input: 'number', off: true, names: /^(vm)?generation$/, goes: 'Generation' },
+  { key: 'memory_type', label: 'Memory type', input: 'select', choices: ['Dynamic', 'Static'], off: true, names: /^(vm)?memorytype$|^dynamicmemory$/, goes: 'Memory Type' },
+  { key: 'uptime', label: 'Uptime', input: 'text', off: true, names: /^(vm)?uptime$/, goes: 'Uptime' },
+  { key: 'snapshot_count', label: 'Snapshots', input: 'number', off: true, names: /^(vm)?snapshots?(count)?$|^numberofsnapshots$/, goes: 'Snapshots or Snapshot Count' },
+  { key: 'oldest_snapshot', label: 'Oldest snapshot', input: 'text', off: true, names: /^(oldest|first)snapshot(date)?$/, goes: 'Oldest Snapshot' },
+  { key: 'guest_os', label: 'Guest OS name', input: 'text', off: true, names: /^(guestos|guestosname|osname|operatingsystemname|fullosname)$/, goes: 'Guest OS, OS Name or Guest OS Name' },
 ];
 const BY_KEY = new Map(CATALOG.map((d) => [d.key, d]));
 
