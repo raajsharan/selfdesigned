@@ -217,7 +217,7 @@ test('keepKnownIps: a node that has no IP this time keeps the stored one (and wh
 });
 
 test('keepKnownIps: a lower-ranked source never replaces a stored better one (findings 2, 7, 13)', () => {
-  assert.deepEqual(Object.keys(IP_RANK).sort((x, y) => IP_RANK[y] - IP_RANK[x]), ['node network', 'remote config', 'cluster status', 'server address']);
+  assert.deepEqual(Object.keys(IP_RANK).sort((x, y) => IP_RANK[y] - IP_RANK[x]), ['manual', 'node network', 'remote config', 'cluster status', 'server address']);   // 'manual': typed in from the Add dialog, above every discovered address
   // the node network read failed (HTTP 500, 403, node offline): the cluster link address does not replace the management address
   const viaCluster = fillPveIps([node()], new Map([['pve1', '10.99.1.1']]), '10.0.0.200');
   assert.deepEqual(keepKnownIps(viaCluster, [stored1({})], NOW).map(tag), [['', 'pve1', '10.0.0.1', 'node network']]);
@@ -349,7 +349,7 @@ test('the Proxmox view of the discovery controller takes its host string from pr
   assert.ok(view.includes("${proxmoxHostSql('v.remote', 'v.node')} AS host"), 'the view builds the host string with proxmoxHostSql (a literal CASE there could drift from proxmoxHostLabel)');
   assert.ok(!/v\.remote\s*\|\|/.test(view), 'no second, hand-written copy of the host expression in the view');
   assert.ok(CONTROLLER.includes('nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node))'), 'proxmox_nodes rows are keyed with the label of (remote, node)');
-  assert.ok(CONTROLLER.includes('nodeIps.get(nodeIpKey(v.server_id, v.host))'), 'a VM looks its host up with the host string of the view');
+  assert.ok(CONTROLLER.includes("const nk = typeKey === 'proxmox' ? nodeIpKey(v.server_id, v.host) : null") && CONTROLLER.includes('discovered: nodeIps && nodeIps.get(nk)'), 'a VM looks its host up with the host string of the view');
   assert.ok(CONTROLLER.includes('proxmoxSingleHost(px.get(v.server_id))'), 'the single-host rule is the helper');
   assert.ok(CONTROLLER.includes("host_ip_via: hi.ip_via") && CONTROLLER.includes('host_ip_via: v.host_ip_via'), 'the route reaches the Filled rows and the inventory defaults');
 });
@@ -713,7 +713,7 @@ test('hostLookup: VMware and Hyper-V (and a plain Proxmox VE node) are looked up
 });
 
 test('the Filled tab (discoveryController) looks a host up through describeHost: node part for the name, the address in ips, the full label for the stored node address', () => {
-  assert.ok(CONTROLLER.includes('return describeHost({ typeKey, host: v.host, standalone, discovered: nodeIps && nodeIps.get(nodeIpKey(v.server_id, v.host)), sharedNames: sh && sh.names, sharedIps: sh && sh.ips }, hostRecs)'), 'one pure function does the whole lookup, for the controller and the tests');
+  assert.ok(CONTROLLER.includes('describeHost({ typeKey, host: v.host, standalone, discovered: nodeIps && nodeIps.get(nk), sharedNames: sh && sh.names, sharedIps: sh && sh.ips, ipNote: known ? nodeNotes.get(nk) : null, nodeKnown: canSet }, hostRecs)'), 'one pure function does the whole lookup, for the controller and the tests');
   assert.ok(CONTROLLER.includes('nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node))'), 'proxmox_nodes rows are keyed by the full label');
   assert.ok(!/hostKeys\(|hostLookup\(|hostNote\(|pickHostIp\(|skipAmbiguousNames/.test(CONTROLLER), 'no second copy of the lookup is left in the controller (finding 7): it is describeHost, in utils/hostRecords.js');
   const HOSTRECORDS = fs.readFileSync(path.join(__dirname, '../src/utils/hostRecords.js'), 'utf8');
@@ -1012,7 +1012,7 @@ test('pdmNodes: no warning when every address read answered, none for a node tha
   assert.equal((await pdmNodes({}, LAB, denied(/./), Object.freeze([]))).length, 4, 'a frozen array: the push fails, the nodes are returned');
   assert.equal((await pdmNodes({}, LAB, denied(/./), 'text')).length, 4);
   // fetchPdmInventory hands the same array to pdmNodes, so the line ends up with the others in the server's last_error ("Read, but not everything: ...", which the Topology tab does not show as an error)
-  assert.ok(SERVICE.includes('vms.nodes = await pdmNodes(server, remotes, pve, warnings).catch(() => null)'));
+  assert.ok(SERVICE.includes('vms.nodes = await pdmNodes(server, remotes, pve, warnings, notes).catch(() => null)'));
   assert.ok(/const PARTIAL = \/\^Read, but not everything\//.test(fs.readFileSync(path.join(__dirname, '../src/services/topologyService.js'), 'utf8')));
 });
 
@@ -1197,4 +1197,55 @@ test('describeHost: on a page without field roles the IP in the record\'s IP fie
   assert.equal(hostInfoOf({ host: 'pvehost1', records: [roleless({ Name: 'pvehost1', 'IP address': '10.16.0.1' }, { ip_address: '10.16.0.5' })], nodeIps }).ip, '10.16.0.5');
   // VMware and Hyper-V are exactly as before: a record found on a page without roles gives no Host IP
   for (const typeKey of ['vmware', 'hyperv']) assert.deepEqual(pickPart(hostInfoOf({ typeKey, host: 'pvehost1', records: [rl] })), { ip: null, from: null, via: null }, typeKey);
+});
+
+// ------------------------------------------------------------------------------------------------ why a node has no address (proxmox_nodes.ip_note), and the address typed in from the Add dialog
+test('keepKnownIps: a typed-in (manual) address is kept for good and stays above every discovered one', () => {
+  const NOW2 = Date.UTC(2026, 11, 19); const OLD = NOW2 - 400 * 86400000;
+  const stored = [{ remote: 'r1', node: 'pve', ip_address: '10.8.0.4', ip_from: 'manual', ip_at: new Date(OLD).toISOString() }, { remote: 'r2', node: 'pve', ip_address: '10.8.0.5', ip_from: 'manual', ip_at: null }];
+  const out = keepKnownIps([node({ remote: 'r1', node: 'pve', ip_address: '10.9.9.9', ip_from: 'node network' }), node({ remote: 'r2', node: 'pve' }), node({ remote: 'r3', node: 'pve' })], stored, NOW2);
+  assert.deepEqual(out.map(tag), [['r1', 'pve', '10.8.0.4', 'manual'], ['r2', 'pve', '10.8.0.5', 'manual'], ['r3', 'pve', null, null]]);
+  assert.equal(new Date(out[0].ip_at).getTime(), OLD, 'a kept address keeps the time it was read');
+  assert.equal(new Date(out[1].ip_at).getTime(), NOW2, 'one without a time is stamped now, never dropped');
+  assert.deepEqual(keepKnownIps([node({ remote: 'r1', node: 'pve' })], [{ remote: 'r1', node: 'pve', ip_address: '10.8.0.4', ip_from: 'node network', ip_at: new Date(OLD).toISOString() }], NOW2).map(tag), [['r1', 'pve', null, null]], 'a discovered address that is old still expires');
+  assert.ok(IP_RANK.manual > Math.max(...['node network', 'remote config', 'cluster status', 'server address'].map((k) => IP_RANK[k])));
+});
+
+test('hostNote: says why the address could not be read, and offers to type it in only when the dialog can', () => {
+  const head = 'The node name "pve" is used by more than one host or record, so only the node\'s IP address can identify its record, and that address could not be read';
+  assert.equal(hostNote({ name: 'pve', ip: null }), `${head}. Run discovery to read it.`, 'unchanged without a reason');
+  assert.equal(hostNote({ name: 'pve', ip: null, ipNote: 'network HTTP 403; cluster-status HTTP 403' }), `${head} (network HTTP 403; cluster-status HTTP 403). Run discovery to read it.`);
+  assert.equal(hostNote({ name: 'pve', ip: null, ipNote: 'network HTTP 403', canSet: true }), `${head} (network HTTP 403). Enter it below, or run discovery again.`);
+  assert.equal(hostNote({ name: 'pve', ip: null, canSet: true }), `${head}. Enter it below, or run discovery again.`);
+  assert.equal(hostNote({ name: 'pve', ip: '10.0.0.2', ipNote: 'x', canSet: true }), 'The node name "pve" is used by more than one host or record, so only the node\'s IP address can identify its record, and no record carries 10.0.0.2.', 'with an address the sentence is as before');
+  assert.ok(hostNote({ name: 'pve', ip: null, ipNote: 'x'.repeat(900) }).length < 700, 'a reason is cut');
+});
+
+test('pdmNodes notes: why each node that still has no address has none (HTTP statuses and what was missing, never the text of an error)', async () => {
+  // a login that may not read the address routes
+  const n1 = new Map(); await pdmNodes({}, LAB, denied(/network$|cluster-status$|remotes\/remote$/), [], n1);
+  assert.deepEqual([...n1.keys()].sort(), ['lab\u0001a', 'lab\u0001b', 'lab\u0001c', 'lab2\u0001d']);
+  assert.equal(n1.get('lab\u0001a'), 'network HTTP 403; remote list HTTP 403; cluster-status HTTP 403');
+  assert.ok(![...n1.values()].some((t) => /secret|token/i.test(t)), 'no text of an error');
+  // the cluster status answered, but not for this node; a node that is down is said to be down
+  const n2 = new Map();
+  await pdmNodes({}, [{ remote: 'full', resources: [pnode('full', 'f1'), pnode('full', 'f2', 'offline'), pnode('full', 'f3')] }], fakePdm({ '/pve/remotes/full/nodes/f1/network': mgmt('10.1.0.1'), '/remotes/remote': [], '/pve/remotes/full/cluster-status': cs(['other', '10.1.0.9']) }), [], n2);
+  assert.equal(n2.has('full\u0001f1'), false, 'a node with an address has no note');
+  assert.equal(n2.get('full\u0001f2'), 'the node is offline; cluster-status has no address for this node');
+  assert.equal(n2.get('full\u0001f3'), 'network no usable answer; cluster-status has no address for this node');
+  // the remote was added with a host name: one node, no address from the config either
+  const n3 = new Map();
+  await pdmNodes({}, [{ remote: 'one', resources: [pnode('one', 'solo')] }], fakePdm({ '/pve/remotes/one/nodes/solo/network': [], '/remotes/remote': [{ id: 'one', type: 'pve', nodes: [{ hostname: 'solo.lab.local' }] }], '/pve/remotes/one/cluster-status': cs(['solo', null]) }), [], n3);
+  assert.equal(n3.get('one\u0001solo'), 'network has no interface with a gateway; remote config is a host name, not an address; cluster-status has no address for this node');
+  // no Map, a frozen Map, or a get that throws never loses the nodes
+  assert.equal((await pdmNodes({}, LAB, denied(/./), [], null)).length, 4);
+  assert.equal((await pdmNodes({}, LAB, denied(/./), [], 'text')).length, 4);
+  assert.equal((await pdmNodes({}, LAB, async () => { throw new Error('HTTP 500 boom'); }, [], new Map())).length, 4);
+});
+
+test('discovery stores the reason and keeps a typed-in address: the service source', () => {
+  assert.ok(/ip_at, ip_note, collected_at\) VALUES \(\$1,\$2,\$3,\$4,\$5,\$6,\$7,\$8,\$9,\$10,\$11,\$12,\$13,\$14,\$15, now\(\)\)/.test(SERVICE), 'the INSERT carries ip_note');
+  assert.ok(SERVICE.includes("AND ip_from IS DISTINCT FROM $4") && SERVICE.includes("'manual']);"), 'a failed remote never clears a typed-in address');
+  assert.ok(/ADD COLUMN IF NOT EXISTS ip_note VARCHAR\(255\)/.test(fs.readFileSync(path.join(__dirname, '../../db/proxmox_schema.sql'), 'utf8')));
+  assert.ok(CONTROLLER.includes("ip_from = 'manual'") && CONTROLLER.includes("setNodeAddress"), 'the controller sets and clears it');
 });

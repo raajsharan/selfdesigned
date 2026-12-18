@@ -30,7 +30,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
       v.cpu_count, v.memory_mb, ${proxmoxHostSql('v.remote', 'v.node')} AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
-      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder, v.type AS vm_type, v.uptime_s AS uptime_s, v.pool AS pool, v.tags AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host
+      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder, v.remote AS node_remote, v.node AS node_name, v.type AS vm_type, v.uptime_s AS uptime_s, v.pool AS pool, v.tags AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
@@ -287,7 +287,10 @@ module.exports = function buildDiscoveryController(typeKey) {
       for (const r of (await db.query("SELECT DISTINCT server_id FROM proxmox_vms WHERE remote <> ''")).rows) at(r.server_id).pdm = true;
     }
     // Proxmox only: the address read from each node at discovery (proxmox_nodes.ip_address, and the route that gave it), by server and the host string the view builds ("remote / node", or the node).
-    const nodeIps = typeKey === 'proxmox' ? new Map((await db.query('SELECT server_id, remote, node, ip_address, ip_from FROM proxmox_nodes WHERE ip_address IS NOT NULL')).rows.map((r) => [nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node)), { ip: r.ip_address, from: r.ip_from }])) : null;
+    const nodeRows = typeKey === 'proxmox' ? (await db.query('SELECT server_id, remote, node, ip_address, ip_from, ip_note FROM proxmox_nodes')).rows : [];
+    const nodeIps = typeKey === 'proxmox' ? new Map(nodeRows.filter((r) => r.ip_address).map((r) => [nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node)), { ip: r.ip_address, from: r.ip_from }])) : null;
+    // Every node discovery knows (has()), and why its address could not be read (the value): the Add dialog says why, and offers to type the address in for a node it knows.
+    const nodeNotes = new Map(nodeRows.map((r) => [nodeIpKey(r.server_id, proxmoxHostLabel(r.remote, r.node)), r.ip_note || null]));
     // Proxmox only: the node names and node addresses that more than one host carries (the installer default "pve" is the node of many servers and remotes; two sites can both use 10.0.0.0/24). Such a name or address says nothing
     // about WHICH host a VM runs on, so it is not looked up by (a name that is shared can then only be told by the node's address). One host is one (server, remote, node) of proxmox_nodes or of the hosts of the VMs; a switched-off
     // server and a VM that is no longer seen do not keep a name shared for a VM that is there, see sharedHosts.
@@ -296,7 +299,9 @@ module.exports = function buildDiscoveryController(typeKey) {
       const s = servers.get(v.server_id);
       const standalone = s && ((typeKey === 'vmware' && s.is_standalone_esxi) || (typeKey === 'proxmox' && proxmoxSingleHost(px.get(v.server_id))) || typeKey === 'hyperv') ? s.host : null;   // such a server IS the host
       const sh = shared && (s && s.enabled && !v.is_missing ? shared.live : shared.all);
-      return describeHost({ typeKey, host: v.host, standalone, discovered: nodeIps && nodeIps.get(nodeIpKey(v.server_id, v.host)), sharedNames: sh && sh.names, sharedIps: sh && sh.ips }, hostRecs);   // (the stored node address is keyed by the host string of the view: "remote / node" under a Datacenter Manager)
+      const nk = typeKey === 'proxmox' ? nodeIpKey(v.server_id, v.host) : null; const known = !!(nk && nodeNotes.has(nk)); const canSet = known && !!(req.user && req.user.canWrite);   // canSet: the note offers to type the address in only to a caller who may (write access)
+      const info = describeHost({ typeKey, host: v.host, standalone, discovered: nodeIps && nodeIps.get(nk), sharedNames: sh && sh.names, sharedIps: sh && sh.ips, ipNote: known ? nodeNotes.get(nk) : null, nodeKnown: canSet }, hostRecs);
+      return { ...info, node: known ? { server_id: v.server_id, remote: v.node_remote || '', node: v.node_name } : null };   // node: which proxmox_nodes row the dialog may set the address of   // (the stored node address is keyed by the host string of the view: "remote / node" under a Datacenter Manager)
     };
     const idx = await loadInventoryIndex();
     const out = rows.map((v) => {
@@ -308,7 +313,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
         inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null,
         ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip, host_ip_from: hi.ip_from, host_ip_via: hi.ip_via,
-        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, host_note: hi.note, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
+        host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, host_note: hi.note, host_node: hi.node, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
     return { rows: out, total };
   };
@@ -377,11 +382,30 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({
       name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, host_ip_from: v.host_ip_from, host_ip_via: v.host_ip_via, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
-      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried, host_note: v.host_note,
+      cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried, host_note: v.host_note, host_node: v.host_node,
       power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
       generation: x.generation, memory_type: x.memory_type, uptime: x.uptime, snapshot_count: x.snapshot_count, oldest_snapshot: x.oldest_snapshot, guest_os: v.os || null,
       fields: await addFields.forDialog(),   // the fields the dialog shows, in order (Administration > Add-to-Inventory Fields)
     });
+  };
+
+  /**
+   * Proxmox: type in the address of a node discovery could not read (the Add dialog offers it), or clear it again (empty ip_address). It is stored as ip_from 'manual': above every discovered address and never replaced by a
+   * discovery. The node has to be one discovery knows (a row of proxmox_nodes); the address has to be an IPv4 literal. Needs write access to the page (the router).
+   */
+  const setNodeAddress = async (req, res) => {
+    if (typeKey !== 'proxmox') throw notFound('Not available');
+    const { server_id: serverId, node } = req.body; const remote = req.body.remote || '';
+    const given = req.body.ip_address === undefined || req.body.ip_address === null ? '' : String(req.body.ip_address).trim();
+    const ip = given ? require('../services/proxmoxService')._internals.validIpv4(given) : null;
+    if (given && !ip) throw bad("Enter the node's IPv4 address, for example 192.168.75.104 (not a host name, and not a loopback or link-local address)");
+    const r = ip
+      ? await db.query("UPDATE proxmox_nodes SET ip_address = $4, ip_from = 'manual', ip_at = now(), ip_note = NULL WHERE server_id = $1 AND remote = $2 AND node = $3", [serverId, remote, node, ip])
+      : await db.query("UPDATE proxmox_nodes SET ip_address = NULL, ip_from = NULL, ip_at = NULL WHERE server_id = $1 AND remote = $2 AND node = $3 AND ip_from = 'manual'", [serverId, remote, node]);
+    if (!r.rowCount) { if (!ip && (await db.query('SELECT 1 FROM proxmox_nodes WHERE server_id = $1 AND remote = $2 AND node = $3', [serverId, remote, node])).rowCount) return res.json({ ok: true, ip_address: null, shared_with: 0 }); throw notFound('That node is not known to discovery yet. Run discovery on its server first.'); }
+    audit(req, ip ? 'set_node_address' : 'clear_node_address', 'proxmox', `${serverId}/${remote}/${node}`, { server_id: serverId, remote, node, ip_address: ip });
+    const shared = ip ? (await db.query('SELECT COUNT(*)::int n FROM proxmox_nodes WHERE ip_address = $4 AND NOT (server_id = $1 AND remote = $2 AND node = $3)', [serverId, remote, node, ip])).rows[0].n : 0;
+    res.json({ ok: true, ip_address: ip, shared_with: shared });   // shared_with: other nodes carrying the same address (it cannot identify a record then)
   };
 
   const addToInventory = async (req, res) => {
@@ -458,5 +482,5 @@ module.exports = function buildDiscoveryController(typeKey) {
     res.json({ ok: true });
   };
 
-  return { servers, discover, list, exportCsv, dashboard, drift, topology, snapshots, stale, macLookup, macTable, macTableCsv, filled, filledApply, filledCsv, inventoryDefaults, addToInventory, schedule, editVm };
+  return { servers, discover, list, exportCsv, dashboard, drift, topology, snapshots, stale, macLookup, macTable, macTableCsv, filled, filledApply, filledCsv, inventoryDefaults, setNodeAddress, addToInventory, schedule, editVm };
 };

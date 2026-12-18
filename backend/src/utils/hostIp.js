@@ -108,12 +108,15 @@ function hostLookup({ typeKey, host, collectedIp, standaloneIp, sharedNames, sha
 
 /**
  * The sentence the "record not found" notice of a Proxmox VM gets when the node's NAME could not identify the record (it is shared by more than one host, or by more than one record): only the node's address can.
- * `ip` is the address read from the node, null when none is known; `ipShared`: more than one host carries it, so it cannot identify the record either. Never mentions a login or anything else of the server.
+ * `ip` is the address read from the node, null when none is known; `ipShared`: more than one host carries it, so it cannot identify the record either; `ipNote`: why it could not be read (stored at discovery);
+ * `canSet`: the dialog offers to type the address in. Never mentions a login or anything else of the server.
  */
-function hostNote({ name, ip, ipShared } = {}) {
+function hostNote({ name, ip, ipShared, ipNote, canSet } = {}) {
   const head = `The node name "${String(name === null || name === undefined ? '' : name).slice(0, 100)}" is used by more than one host or record, so only the node's IP address can identify its record`;
   if (ip && ipShared) return `${head}, and ${ip} is also the address of another host, so it cannot identify it either.`;
-  return ip ? `${head}, and no record carries ${ip}.` : `${head}, and that address could not be read. Run discovery to read it.`;
+  if (ip) return `${head}, and no record carries ${ip}.`;
+  const why = ipNote ? ` (${String(ipNote).slice(0, 250)})` : '';   // what discovery could not read: HTTP statuses, no login and no text of an error
+  return `${head}, and that address could not be read${why}. ${canSet ? 'Enter it below, or run discovery again.' : 'Run discovery to read it.'}`;
 }
 
 /**

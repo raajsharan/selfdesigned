@@ -230,7 +230,7 @@ function fillPdmClusterIps(rows, byRemote) {
 }
 
 /** Where an address was read from, best first: the management interface of the node, the address a Datacenter Manager remote was added with, the cluster link address of /cluster/status (a Datacenter Manager: of the remote's cluster-status), the server's own address. */
-const IP_RANK = { 'node network': 4, 'remote config': 3, 'cluster status': 2, 'server address': 1 };
+const IP_RANK = { manual: 9, 'node network': 4, 'remote config': 3, 'cluster status': 2, 'server address': 1 };   // 'manual': typed in by a user (the Add dialog), above every discovered address
 const ipRank = (from) => IP_RANK[from] || 0;
 const IP_KEEP_MS = 14 * 24 * 3600 * 1000;   // a stored address is kept this long after it was last read, then let go (the node may have been re-addressed, or the server pointed at another machine)
 
@@ -245,7 +245,7 @@ function keepKnownIps(nodes, stored, now = Date.now()) {
   const known = new Map();
   for (const o of Array.isArray(stored) ? stored : []) {
     const ip = o ? validIpv4(o.ip_address) : null; const at = o && o.ip_at ? new Date(o.ip_at).getTime() : NaN;
-    if (ip && now - at <= IP_KEEP_MS) known.set(keyOf(o), { ip_address: ip, ip_from: o.ip_from || null, ip_at: new Date(at) });   // (NaN: no read time, not kept)
+    if (ip && (o.ip_from === 'manual' || now - at <= IP_KEEP_MS)) known.set(keyOf(o), { ip_address: ip, ip_from: o.ip_from || null, ip_at: Number.isNaN(at) ? new Date(now) : new Date(at) });   // (NaN: no read time, not kept; a typed-in address is kept as long as the node is there)
   }
   return nodes.map((n) => {
     const kept = known.get(keyOf(n));
@@ -316,14 +316,16 @@ function failedRemoteIds(remotes) {
  *   3. the node's entry in GET /pve/remotes/{remote}/cluster-status ('cluster status'; read once per remote that still has a node without an IP, the remotes in parallel; it lists every node of the remote by name, offline ones too).
  * The server's own address is the Datacenter Manager's, so it is never used for a node. `get` is how a route is read (the tests give another).
  * `warnings` (an array, optional): gets ONE line (addressWarning) when the network, cluster-status or remote-list reads answered nothing, so a login that cannot read them shows (the nodes are still returned).
+ * `notes` (a Map, optional): gets, for every node that still has no IP, why (key `remote\u0001node`; only HTTP statuses and what was missing, never a login or the text of an error), for the Add dialog.
  */
-async function pdmNodes(server, remotes, get = pve, warnings = null) {
+async function pdmNodes(server, remotes, get = pve, warnings = null, notes = null) {
   const gaps = {};   // route -> { asked, failed, why }: what the address reads of this run got
-  const soft = async (path, route) => {   // best effort: a route that fails or does not exist is an empty answer; `route` (network, cluster, list) says it is one of the address reads
+  const why = new Map();   // `remote\u0001node` -> what the network read of that node said
+  const soft = async (path, route, trace = null) => {   // best effort: a route that fails or does not exist is an empty answer; `route` (network, cluster, list) says it is one of the address reads; `trace` gets `why` when it answered nothing
     const gap = route ? (gaps[route] = gaps[route] || { asked: 0, failed: 0, why: new Set() }) : null; const probe = {};
     if (gap) gap.asked++;
-    try { const a = await get(server, path, true, probe); if (gap && (a === null || a === undefined)) { gap.failed++; gap.why.add(whyNoAnswer(probe.status)); } return a; }
-    catch (e) { if (gap) { gap.failed++; gap.why.add(whyNoAnswer(statusOfError(e))); } return null; }
+    try { const a = await get(server, path, true, probe); if (a === null || a === undefined) { if (gap) { gap.failed++; gap.why.add(whyNoAnswer(probe.status)); } if (trace) trace.why = whyNoAnswer(probe.status); } return a; }
+    catch (e) { if (gap) { gap.failed++; gap.why.add(whyNoAnswer(statusOfError(e))); } if (trace) trace.why = whyNoAnswer(statusOfError(e)); return null; }
   };
   const jobs = [];
   for (const rr of remotes || []) {
@@ -335,20 +337,40 @@ async function pdmNodes(server, remotes, get = pve, warnings = null) {
   const rows = await inChunks(jobs, 4, async ({ remote, n, stor }) => {
     const read = n.status === 'online' || n.status === undefined;   // a node that is down is not asked
     const base = `/pve/remotes/${encodeURIComponent(remote)}/nodes/${encodeURIComponent(n.node)}`;
-    const [st, content, net] = read ? await Promise.all([soft(`${base}/status`), pdmStorageContent(server, remote, n.node, get).catch(() => new Map()), soft(`${base}/network`, 'network')]) : [null, new Map(), null];
+    const nt = {};
+    const [st, content, net] = read ? await Promise.all([soft(`${base}/status`), pdmStorageContent(server, remote, n.node, get).catch(() => new Map()), soft(`${base}/network`, 'network', nt)]) : [null, new Map(), null];
     const typed = stor.map((x) => (content.has(String(x.storage)) ? { ...x, content: content.get(String(x.storage)) } : x));
     const ip = pickNetworkIp(net);
-    return { ...nodeRow(remote, n, st && typeof st === 'object' ? st : null, typed), ip_address: ip, ip_from: ip ? 'node network' : null };
+    const row = { ...nodeRow(remote, n, st && typeof st === 'object' ? st : null, typed), ip_address: ip, ip_from: ip ? 'node network' : null };
+    why.set(`${row.remote}\u0001${row.node}`, !read ? 'the node is offline' : net === null || net === undefined ? `network ${nt.why || 'no usable answer'}` : ip ? null : 'network has no interface with a gateway');
+    return row;
   });
-  let out = rows;
+  let out = rows; let cfg = null; let cfgWhy = null; const csWhy = new Map(); let byRemote = new Map();
   try {   // the addresses are an extra: whatever goes wrong here, the nodes themselves are kept as read
-    if (out.some((r) => !r.ip_address)) out = fillPdmIps(out, parseRemoteNodes(await soft('/remotes/remote', 'list')));
+    if (out.some((r) => !r.ip_address)) { const t = {}; const list = await soft('/remotes/remote', 'list', t); cfgWhy = list === null || list === undefined ? `remote list ${t.why || 'no usable answer'}` : null; cfg = parseRemoteNodes(list); out = fillPdmIps(out, cfg); }
     const need = [...new Set(out.filter((r) => !r.ip_address && r.remote).map((r) => r.remote))];   // the remotes that still have a node without an IP
     if (need.length) {
-      const byRemote = new Map(await inChunks(need, 6, async (remote) => [remote, clusterIps(await soft(`/pve/remotes/${encodeURIComponent(remote)}/cluster-status`, 'cluster'))]));
+      byRemote = new Map(await inChunks(need, 6, async (remote) => {
+        const t = {}; const status = await soft(`/pve/remotes/${encodeURIComponent(remote)}/cluster-status`, 'cluster', t);
+        if (status === null || status === undefined) csWhy.set(remote, `cluster-status ${t.why || 'no usable answer'}`);
+        return [remote, clusterIps(status)];
+      }));
       out = fillPdmClusterIps(out, byRemote);
     }
   } catch { /* the nodes stay as they were read */ }
+  if (notes instanceof Map) {   // why each node that still has no address has none: the first thing to look at is the line that says what was not readable
+    try {
+      const count = new Map(); for (const r of out) count.set(r.remote, (count.get(r.remote) || 0) + 1);
+      for (const r of out) {
+        if (r.ip_address) continue;
+        const names = cfg instanceof Map ? cfg.get(r.remote) : null;
+        const cfgNote = cfgWhy || (count.get(r.remote) === 1 && Array.isArray(names) && names.length === 1 && !validIpv4(names[0]) ? 'remote config is a host name, not an address' : null);
+        const cluster = csWhy.get(r.remote) || (byRemote.get(r.remote) instanceof Map ? 'cluster-status has no address for this node' : null);
+        const text = [why.get(`${r.remote}\u0001${r.node}`), cfgNote, cluster].filter(Boolean).join('; ');
+        if (text) notes.set(`${r.remote}\u0001${r.node}`, text.slice(0, 250));
+      }
+    } catch { /* a note is an extra */ }
+  }
   if (Array.isArray(warnings)) { try { const w = addressWarning(gaps); if (w) warnings.push(w); } catch { /* a warning is an extra */ } }
   return out;
 }
@@ -383,7 +405,9 @@ async function fetchPdmInventory(server) {
   });
   vms.warnings = warnings;
   vms.failedRemotes = failedRemoteIds(remotes);   // their nodes (and the addresses read from them) stay in proxmox_nodes: see discover()
-  vms.nodes = await pdmNodes(server, remotes, pve, warnings).catch(() => null);   // (it adds one line to the warnings when the login may not read the routes of the node addresses)
+  const notes = new Map();   // why a node has no address (see pdmNodes)
+  vms.nodes = await pdmNodes(server, remotes, pve, warnings, notes).catch(() => null);   // (it adds one line to the warnings when the login may not read the routes of the node addresses)
+  if (Array.isArray(vms.nodes)) vms.nodes = vms.nodes.map((n) => (n.ip_address || !notes.has(`${n.remote}\u0001${n.node}`) ? n : { ...n, ip_note: notes.get(`${n.remote}\u0001${n.node}`) }));
   return vms;
 }
 
@@ -451,12 +475,12 @@ async function discover(serverId) {
         // and an address of such a row still lets go after IP_KEEP_MS. The nodes of every other remote, and of a remote that is no longer listed, are replaced as before.
         const keep = Array.isArray(vms.failedRemotes) ? vms.failedRemotes : [];
         await c.query('DELETE FROM proxmox_nodes WHERE server_id = $1 AND NOT (remote = ANY($2::text[]))', [serverId, keep]);
-        if (keep.length) await c.query('UPDATE proxmox_nodes SET ip_address = NULL, ip_from = NULL, ip_at = NULL WHERE server_id = $1 AND remote = ANY($2::text[]) AND ip_address IS NOT NULL AND (ip_at IS NULL OR ip_at < $3)', [serverId, keep, new Date(Date.now() - IP_KEEP_MS)]);
+        if (keep.length) await c.query('UPDATE proxmox_nodes SET ip_address = NULL, ip_from = NULL, ip_at = NULL WHERE server_id = $1 AND remote = ANY($2::text[]) AND ip_address IS NOT NULL AND ip_from IS DISTINCT FROM $4 AND (ip_at IS NULL OR ip_at < $3)', [serverId, keep, new Date(Date.now() - IP_KEEP_MS), 'manual']);
         for (const n of nodes) {
           await c.query(
-            `INSERT INTO proxmox_nodes (server_id, remote, node, status, cpu_model, cpu_cores, cpu_used, mem_mb_total, mem_mb_used, storages, uptime_s, ip_address, ip_from, ip_at, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now())
+            `INSERT INTO proxmox_nodes (server_id, remote, node, status, cpu_model, cpu_cores, cpu_used, mem_mb_total, mem_mb_used, storages, uptime_s, ip_address, ip_from, ip_at, ip_note, collected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now())
              ON CONFLICT (server_id, remote, node) DO NOTHING`,
-            [serverId, n.remote, n.node, n.status, n.cpu_model, n.cpu_cores, n.cpu_used, n.mem_mb_total, n.mem_mb_used, JSON.stringify(n.storages || []), n.uptime_s, n.ip_address || null, n.ip_address ? n.ip_from || null : null, n.ip_address ? n.ip_at || null : null]);
+            [serverId, n.remote, n.node, n.status, n.cpu_model, n.cpu_cores, n.cpu_used, n.mem_mb_total, n.mem_mb_used, JSON.stringify(n.storages || []), n.uptime_s, n.ip_address || null, n.ip_address ? n.ip_from || null : null, n.ip_address ? n.ip_at || null : null, n.ip_address || !n.ip_note ? null : String(n.ip_note).slice(0, 255)]);
         }
       }
       const partly = vms.warnings && vms.warnings.length ? `Read, but not everything: ${vms.warnings.join('; ')}`.slice(0, 500) : null;   // a Datacenter Manager remote that could not be read

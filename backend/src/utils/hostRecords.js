@@ -111,7 +111,7 @@ function makeHostFinder(recs) {
  * Proxmox: the node's name (not "remote / node") and its address find the record (see makeHostFinder), a name that several hosts or records carry picks none, and when no record is found for that reason `note` says so.
  * VMware and Hyper-V: the host as it is, the first record that has it (as ever), no note.
  */
-function describeHost({ typeKey, host, standalone = null, discovered = null, sharedNames = null, sharedIps = null } = {}, hostRecs) {
+function describeHost({ typeKey, host, standalone = null, discovered = null, sharedNames = null, sharedIps = null, ipNote = null, nodeKnown = false } = {}, hostRecs) {
   const none = { ip: null, ip_from: null, ip_via: null, tried: [], note: null };
   if (!host) return none;
   const proxmox = typeKey === 'proxmox'; const d = discovered || null;
@@ -120,7 +120,7 @@ function describeHost({ typeKey, host, standalone = null, discovered = null, sha
   const keys = hostKeys({ name: L.keyName, standalone: !!standalone, serverHost: standalone, ips: L.ips });   // the server's address first for a standalone host, then the node's address, then the name (not a shared one); a default name (localhost.localdomain) never
   const r = proxmox ? hostRecs.find(keys, { skipAmbiguousNames: true }) : hostRecs.find(keys);
   // No record, and the node's name could not tell (shared by several hosts, or by several records, full name or short name): say so, with what could. Only the address identifies it then.
-  const note = !r && proxmox && (L.shared || hostKeys({ name: L.name }).some((k) => hostRecs.isAmbiguous(k))) ? hostNote({ name: L.name, ip: d && d.ip, ipShared: L.ipShared }) : null;
+  const note = !r && proxmox && (L.shared || hostKeys({ name: L.name }).some((k) => hostRecs.isAmbiguous(k))) ? hostNote({ name: L.name, ip: d && d.ip, ipShared: L.ipShared, ipNote, canSet: !!nodeKnown }) : null;
   // The record's IP: its ip_address column; Proxmox: also the IPv4 in its IP field when the page has no field roles (the column is empty then; the department, location and owner are read from the fields in the same way)
   const fieldIp = r && !r.ip_address && proxmox ? hostRecs.detail(r, 'ip') : null;
   const recordIp = r && (r.ip_address || (fieldIp && IPV4.test(fieldIp) ? fieldIp : null));

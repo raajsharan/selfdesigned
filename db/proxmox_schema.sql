@@ -96,3 +96,6 @@ CREATE TABLE IF NOT EXISTS proxmox_nodes (
 ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64);
 ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_from VARCHAR(32);
 ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_at TIMESTAMPTZ;
+
+-- Why the address of a node could not be read at the last discovery (HTTP statuses only), shown in the Add dialog. ip_from 'manual' is an address a user typed in there: above every discovered one, never replaced or let go.
+ALTER TABLE proxmox_nodes ADD COLUMN IF NOT EXISTS ip_note VARCHAR(255);

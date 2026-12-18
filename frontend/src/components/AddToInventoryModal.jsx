@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Spin, Tag } from 'antd';
+import { Alert, App, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Space, Spin, Tag } from 'antd';
 import { Link } from 'react-router-dom';
 import api, { errMsg } from '../api/client';
 import { usePages } from '../context/PagesContext';
+import { useAuth } from '../context/AuthContext';
 
 /**
  * Push a discovered VM into a records page. Everything is filled in from the VM and its host: name, IP (discovered or from the MAC mapping), MAC,
@@ -12,6 +13,7 @@ import { usePages } from '../context/PagesContext';
 export default function AddToInventoryModal({ type, vm, open, onClose, onDone }) {
   const { message } = App.useApp(); const [form] = Form.useForm(); const [dd, setDd] = useState({}); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(false);
   const [info, setInfo] = useState(null); const [loadErr, setLoadErr] = useState(null);
+  const { canWrite } = useAuth(); const [addr, setAddr] = useState(''); const [savingAddr, setSavingAddr] = useState(false); const vmIdRef = useRef(null);
   const { pages } = usePages(); const targets = useMemo(() => pages.filter((p) => p.kind === 'records'), [pages]);
   const tagReq = useRef(0); const defReq = useRef(0); const submitting = useRef(false);
   // Department, location and assigned user come from the record of the VM's host (the "Virtual Env. Records" page when the host is on it).
@@ -45,14 +47,38 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
     }).catch((e) => { if (mine !== defReq.current) return; const m = errMsg(e); setLoadErr(m); message.error(m); }).finally(() => { if (mine === defReq.current) setLoading(false); });
   }, [type, vm, form, message, fillTag]);
 
+  /**
+   * The host node's address, typed in (or taken back) when discovery could not read it: it is stored for the node, then the host's record is looked up again with it. Only the host's fields change;
+   * what was edited in the dialog stays, and Department, Location and Assigned user are only replaced when the record was found.
+   */
+  const saveAddr = async (clear) => {
+    const n = info?.host_node; const vmId = vm?.id; if (!n || savingAddr) return;
+    const ip = clear ? '' : addr.trim();
+    if (!clear && !ip) { message.warning("Enter the node's IPv4 address first"); return; }
+    setSavingAddr(true);
+    try {
+      const { data: s } = await api.put(`/${type}/node-address`, { server_id: n.server_id, remote: n.remote, node: n.node, ip_address: ip });
+      const { data: d } = await api.get(`/${type}/vms/${vmId}/inventory-defaults`);
+      if (vmIdRef.current !== vmId) return;   // the dialog was closed or opened for another VM meanwhile
+      setInfo(d); setAddr('');
+      form.setFieldsValue(d.host_record_page
+        ? { host_ip: d.host_ip || undefined, department: d.department || undefined, location: d.location || undefined, assigned_user: d.assigned_user || undefined }
+        : { host_ip: d.host_ip || undefined });
+      if (d.host_record_page) fillTag(form.getFieldValue('page'), d.department);
+      if (clear) message.success('The typed-in address was removed');
+      else if (d.host_record_page) message.success("The host's record was found");
+      else message.warning(s.shared_with ? `Saved, but ${s.shared_with} other node(s) carry the same address, so it cannot identify a record` : 'Saved, but no record carries that address');
+    } catch (e) { message.error(errMsg(e)); } finally { setSavingAddr(false); }
+  };
+
   useEffect(() => {
     if (!open || !vm) return undefined;
-    form.resetFields(); setInfo(null);
+    form.resetFields(); setInfo(null); setAddr(''); vmIdRef.current = vm.id;
     const page = (targets.find((p) => /^assets?[\s_-]*records?$/i.test(p.title) || /^assets?([_-]?records?)?$/i.test(p.slug)) || targets.find((p) => /asset/i.test(`${p.title} ${p.slug}`)) || targets[0])?.slug;   // Assets Records first
     // The row already knows the basics; the server adds the host, OS version, department and location.
     form.setFieldsValue({ page, vm_name: vm.name, hostname: vm.name, ip_address: vm.ip_address, mac_address: (vm.mac_addresses || [])[0], server_status: vm.is_off ? 'Inactive' : 'Active' });
     loadDefaults();
-    return () => { defReq.current += 1; tagReq.current += 1; };   // closing the dialog (or another VM) drops the answers (defaults, next free tag) that are still on their way
+    return () => { defReq.current += 1; tagReq.current += 1; vmIdRef.current = null; };   // closing the dialog (or another VM) drops the answers (defaults, next free tag) that are still on their way
   }, [open, vm, form, targets, loadDefaults]);
 
   const opts = (k) => (dd[k] || []).map((v) => ({ value: v, label: v }));
@@ -96,7 +122,15 @@ export default function AddToInventoryModal({ type, vm, open, onClose, onDone })
         action={<Button size="small" type="primary" onClick={loadDefaults} disabled={loading}>Try again</Button>} />}
       <Spin spinning={loading}>
         {info && !info.host_record_page && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="The host's record was not found"
-          description={<>No record of the host ({(info.host_tried && info.host_tried.length ? info.host_tried : [info.host_name]).filter(Boolean).join(' / ')}) was found on Virtual Env. Records, by name or IP address, so Department, Location and Assigned user are empty. Add the host there, or fill them in here.{info.host_note ? ` ${info.host_note}` : null}</>} />}
+          description={<>No record of the host ({(info.host_tried && info.host_tried.length ? info.host_tried : [info.host_name]).filter(Boolean).join(' / ')}) was found on Virtual Env. Records, by name or IP address, so Department, Location and Assigned user are empty. Add the host there, or fill them in here.{info.host_note ? ` ${info.host_note}` : null}
+            {info.host_node && canWrite && <div style={{ marginTop: 8 }}>
+              <div style={{ marginBottom: 4 }}>Know the address of this node? Type it in and the record is looked up by it. It is kept for the node until you remove it.</div>
+              <Space wrap>
+                <Input style={{ width: 280 }} value={addr} onChange={(e) => setAddr(e.target.value)} onPressEnter={() => saveAddr(false)} disabled={savingAddr} placeholder="Node IPv4 address, e.g. 192.168.75.104" aria-label="IP address of the host node" />
+                <Button type="primary" loading={savingAddr} onClick={() => saveAddr(false)}>Save and look up the record</Button>
+                {info.host_ip_via === 'manual' && <Button disabled={savingAddr} onClick={() => saveAddr(true)}>Remove the typed-in address</Button>}
+              </Space>
+            </div>}</>} />}
         <Form form={form} layout="vertical" requiredMark="optional">
           <Form.Item name="page" label="Add to page" rules={[{ required: true, message: 'Choose a page' }]} extra="Only fields that carry a matching meaning or name on that page (name, IP, MAC, status, OS version, host IP, ...) are filled in.">
             <Select options={targets.map((p) => ({ value: p.slug, label: p.title }))} onChange={(page) => fillTag(page, form.getFieldValue('department'))} /></Form.Item>

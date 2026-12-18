@@ -23,6 +23,9 @@ module.exports = (typeKey) => {
   r.put('/servers/:id', id, ...serverRules, validate, h(c.servers.update));
   r.delete('/servers/:id', id, validate, h(c.servers.remove));
   r.post('/servers/:id/test', id, validate, h(c.servers.test));
+  // Proxmox: the address of a node discovery could not read, typed in by hand (the Add dialog), or cleared again with an empty ip_address
+  if (typeKey === 'proxmox') r.put('/node-address', body('server_id').isInt({ min: 1 }), body('remote').optional({ values: 'falsy' }).isString().isLength({ max: 128 }), body('node').isString().trim().isLength({ min: 1, max: 128 }),
+    body('ip_address').optional({ values: 'falsy' }).isString().isLength({ max: 64 }), validate, h(c.setNodeAddress));
 
   // Register the hosts already in the inventory whose OS Type belongs to this discovery (the same thing that happens when such a record is saved).
   r.post('/sync-records', h(async (req, res) => {
