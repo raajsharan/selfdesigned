@@ -1,9 +1,11 @@
 // Windows Hypervisor (Hyper-V) discovery: Ansible runs PowerShell on the host over SSH (Windows OpenSSH Server) or, when port 22 is closed, WinRM, and brings back its VMs.
+// A server can instead be read by PowerShell on this server (collect_via = 'pwsh', hypervPwsh.js): Invoke-Command over WinRM, no Ansible, so no "Ansible requires PowerShell v5.1".
 const path = require('path');
 const net = require('net');
 const db = require('../config/db');
 const { decrypt } = require('../utils/crypto');
 const { runPlaybook } = require('./ansibleRunner');
+const pwsh = require('./hypervPwsh');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/hyperv_discover.yml');
 // Compatibility mode: Ansible's own Windows modules need PowerShell 5.1 on the host, so a host with less answers "Ansible requires PowerShell v5.1" (a few others fail in the
@@ -49,22 +51,31 @@ const internals = {
     s.setTimeout(ms); s.once('connect', () => end(true)); s.once('timeout', () => end('timeout')); s.once('error', (e) => end((e && e.code) || 'error'));
   }),
 };
-async function transportOf(host) {
+async function transportOf(host, winrmOnly = false) {   // winrmOnly: PowerShell remoting has no SSH transport here
   const tried = [];
   const open = async (port) => { const r = await internals.probe(host, port); if (r !== true) tried.push(r || 'closed'); return r === true; };
-  if (await open(PORTS.ssh)) return { name: 'SSH', winrm: null };
-  if (tried[0] === 'ENOTFOUND' || tried[0] === 'EAI_AGAIN') throw new Error(`The host name "${host}" could not be resolved. Check the address of the server.`);
+  const unresolved = () => { if (tried[0] === 'ENOTFOUND' || tried[0] === 'EAI_AGAIN') throw new Error(`The host name "${host}" could not be resolved. Check the address of the server.`); };
+  if (!winrmOnly && (await open(PORTS.ssh))) return { name: 'SSH', winrm: null };
+  unresolved();
   if (await open(PORTS.winrmHttps)) return { name: `WinRM (HTTPS ${PORTS.winrmHttps})`, winrm: { port: PORTS.winrmHttps, https: true } };
+  if (winrmOnly) unresolved();
   const httpOff = process.env.HYPERV_WINRM_HTTP === 'off';
   if (!httpOff && (await open(PORTS.winrmHttp))) return { name: `WinRM (HTTP ${PORTS.winrmHttp})`, winrm: { port: PORTS.winrmHttp, https: false } };
   const slow = tried.length && tried.every((t) => t === 'timeout');
-  throw new Error(`${slow ? `No answer from ${host} (timed out). It may be off, unreachable from this server, or a firewall is dropping the connection.` : `Nothing answers on ${host}`}: not on SSH (port ${PORTS.ssh}) and not on WinRM (${httpOff ? `port ${PORTS.winrmHttps}` : `ports ${PORTS.winrmHttps} and ${PORTS.winrmHttp}`}). Start OpenSSH Server or WinRM on the host (WinRM: run "winrm quickconfig" in an elevated prompt) and allow that port in the Windows firewall.`);
+  throw new Error(`${slow ? `No answer from ${host} (timed out). It may be off, unreachable from this server, or a firewall is dropping the connection.` : `Nothing answers on ${host}`}: ${winrmOnly ? '' : `not on SSH (port ${PORTS.ssh}) and `}not on WinRM (${httpOff ? `port ${PORTS.winrmHttps}` : `ports ${PORTS.winrmHttps} and ${PORTS.winrmHttp}`}). ${winrmOnly ? 'Start WinRM' : 'Start OpenSSH Server or WinRM'} on the host (WinRM: run "winrm quickconfig" in an elevated prompt) and allow that port in the Windows firewall.`);
 }
 
 /** Run the playbook against a server row; throws a readable Error when it did not work. Resolves to { data, via }. */
 async function ask(server, listVms) {
   const password = passwordOf(server.password_encrypted);
   if (!server.username || server.username === NONE || !password) throw new Error('No login saved: enter the username and password for this server');
+  if (server.collect_via === 'pwsh') {   // PowerShell on this server, over WinRM
+    const w = await transportOf(server.host, true);
+    try {
+      const data = await pwsh.collect({ host: server.host, port: w.winrm.port, https: w.winrm.https, verifyCert: process.env.HYPERV_WINRM_VERIFY_CERT === 'true', username: server.username, password, listVms: !!listVms });
+      return { data, via: `PowerShell over ${w.name}`, compat: false, port: `WinRM ${w.winrm.port}` };
+    } catch (e) { throw new Error(`${e.message} (PowerShell on this server, over ${w.name})`); }
+  }
   const via = await transportOf(server.host);
   const run = (playbook) => runPlaybook({ playbook, marker: 'HYPERV_JSON', payload: true, winrm: via.winrm, asset: { host: server.host, os: 'windows', username: server.username, password }, vars: { list_vms: !!listVms } });
   // What a failed run says, as one readable sentence. `where` adds how the host was reached (and that it was read in compatibility mode).

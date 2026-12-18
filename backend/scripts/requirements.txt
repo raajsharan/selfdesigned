@@ -1,0 +1,2 @@
+# Python packages for the helper scripts in this folder (not needed by the Node backend itself)
+impacket>=0.11

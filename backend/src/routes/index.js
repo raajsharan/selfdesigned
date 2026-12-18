@@ -44,6 +44,7 @@ api.use('/p/:slug', pageRoutes.data);            // records / rows of one design
 api.use('/vmware', buildDiscoveryRouter('vmware'));
 api.use('/proxmox', buildDiscoveryRouter('proxmox'));
 api.use('/hyperv', buildDiscoveryRouter('hyperv'));
+api.use('/hyperv-collect-test', require('./hypervCollectTestRoutes'));
 api.use('/migration', require('./migrationRoutes'));
 api.use('/report-builder', require('./reportBuilderRoutes'));
 api.use('/record-import', require('./recordImportRoutes'));

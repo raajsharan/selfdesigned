@@ -15,7 +15,7 @@ module.exports = (typeKey) => {
   r.use(authenticate, requirePageAccess(typeKey));
 
   const serverRules = [body('name').optional().isString().trim().isLength({ min: 1, max: 128 }), hostRule, body('port').optional({ nullable: true }).isInt({ min: 1, max: 65535 }),
-    body('verify_ssl').optional().isBoolean(), body('enabled').optional().isBoolean(),
+    body('verify_ssl').optional().isBoolean(), body('enabled').optional().isBoolean(), body('collect_via').optional().isIn(['ansible', 'pwsh']),
     body('realm').optional({ values: 'falsy' }).isString().matches(/^[A-Za-z0-9_.-]{1,32}$/).withMessage('Realm: letters, digits, . _ - only'),
     body('username').optional({ values: 'falsy' }).isString().isLength({ max: 128 }), body('token_id').optional({ values: 'falsy' }).isString().isLength({ max: 255 })];
   r.get('/servers', h(c.servers.list));
@@ -35,7 +35,7 @@ module.exports = (typeKey) => {
   r.get('/schedule', h(c.schedule.get));
   r.put('/schedule', body('enabled').isBoolean(), body('interval_minutes').optional().isInt({ min: 15, max: 10080 }), validate, h(c.schedule.put));
 
-  r.get('/vms', query('page').optional().isInt({ min: 1 }), query('pageSize').optional().isInt({ min: 1, max: 500 }), validate, h(c.list));
+  r.get('/vms', query('page').optional().isInt({ min: 1 }), query('pageSize').optional().isInt({ min: 1, max: 500 }), query('vm_type').optional().isIn(['qemu', 'lxc']), validate, h(c.list));
   r.get('/vms/export', h(c.exportCsv));
   r.patch('/vms/:id', id, validate, h(c.editVm));
   r.get('/vms/:id/inventory-defaults', id, validate, h(c.inventoryDefaults));

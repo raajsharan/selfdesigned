@@ -71,3 +71,6 @@ ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS last_via VARCHAR(64);
 -- Details the collection script reads of each VM that the Add-to-Inventory dialog can offer as additional fields (Administration > Add-to-Inventory Fields).
 ALTER TABLE hyperv_vms ADD COLUMN IF NOT EXISTS memory_type VARCHAR(16);   -- Dynamic / Static
 ALTER TABLE hyperv_vms ADD COLUMN IF NOT EXISTS uptime_s BIGINT;           -- seconds the VM had been running when it was read (0 when it was off)
+
+-- How a server is read: 'ansible' (Ansible over SSH or WinRM, the default) or 'pwsh' (PowerShell on this server, Invoke-Command over WinRM; needs pwsh installed, see the README).
+ALTER TABLE hyperv_servers ADD COLUMN IF NOT EXISTS collect_via VARCHAR(16) NOT NULL DEFAULT 'ansible' CHECK (collect_via IN ('ansible', 'pwsh'));

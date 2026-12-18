@@ -2,7 +2,7 @@ import {
   DashboardOutlined, LayoutOutlined, StopOutlined, DeleteOutlined, SearchOutlined,
   SwapOutlined, SafetyCertificateOutlined, AppstoreOutlined, ToolOutlined, CloudOutlined, ClusterOutlined, BarChartOutlined,
   HeartOutlined, DiffOutlined, TeamOutlined, UserSwitchOutlined, SettingOutlined, FormOutlined, UnorderedListOutlined, BellOutlined,
-  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined,
+  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined, CloudServerOutlined,
 } from '@ant-design/icons';
 
 // key = page key used by the backend for access control.
@@ -46,6 +46,7 @@ export const NAV = [
     { key: 'admin-tag-ranges', label: 'Department Tag Ranges', path: '/admin/tag-ranges', icon: NumberOutlined },
     { key: 'admin-server-models', label: 'Server Models', path: '/admin/server-models', icon: ClusterOutlined },
     { key: 'admin-add-fields', label: 'Add-to-Inventory Fields', path: '/admin/add-fields', icon: FormOutlined },
+    { key: 'admin-hyperv-collect', label: 'Hyper-V Collect Test', path: '/admin/hyperv-collect', icon: CloudServerOutlined },
     { key: 'admin-compliance', label: 'Compliance Config', path: '/admin/compliance', icon: SettingOutlined },
     { key: 'admin-migration-config', label: 'Migration Config', path: '/admin/migration-config', icon: SwapOutlined },
     { key: 'admin-teams', label: 'Teams Notifications', path: '/admin/teams', icon: BellOutlined },

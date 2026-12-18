@@ -315,6 +315,7 @@ const NOT_REPORTABLE = {
   'admin-tag-ranges': 'Asset tag range configuration.',
   'admin-server-models': 'Server model list, configuration only.',
   'admin-add-fields': 'Configuration of the discovery "Add to inventory" dialog.',
+  'admin-hyperv-collect': 'A tool that reads one Hyper-V host over WMI and shows the result; it stores nothing.',
   'admin-compliance': 'Compliance report settings.',
   'admin-teams': 'Teams notification settings (holds a webhook secret).',
   'admin-migration-config': 'Migration project configuration (the project data are sources).',

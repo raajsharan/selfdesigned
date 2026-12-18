@@ -20,7 +20,7 @@ const TYPES = {
     serverCols: ['name', 'host', 'username', 'verify_ssl', 'is_standalone_esxi', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.moid AS ref, v.name, v.power_state AS state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
       v.cpu_count, v.memory_mb, v.host_name AS host, v.cluster, v.datacenter, v.snapshot_count, v.last_seen, v.tools_status AS extra,
-      v.guest_hostname, v.disk_gb, (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder
+      v.guest_hostname, v.disk_gb, (v.power_state = 'POWERED_OFF') AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, v.folder, NULL::text AS vm_type, NULL::bigint AS uptime_s, NULL::text AS pool, NULL::text AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host
       FROM vmware_vms v JOIN vmware_servers s ON s.id = v.server_id`,
     offLabel: 'Powered off', svc: () => require('../services/vmwareService'), sched: () => require('../services/vmwareSchedulerService'),
   },
@@ -30,20 +30,27 @@ const TYPES = {
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
       v.cpu_count, v.memory_mb, ${proxmoxHostSql('v.remote', 'v.node')} AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
-      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder
+      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder, v.type AS vm_type, v.uptime_s AS uptime_s, v.pool AS pool, v.tags AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
   hyperv: {
     serversTable: 'hyperv_servers', vmsTable: 'hyperv_vms', snapTable: 'hyperv_snapshots', secrets: { password: 'password_encrypted' },
     needs: (b) => (b.username && b.password ? null : 'username and password are required'),
-    serverCols: ['name', 'host', 'username', 'enabled', 'compat_mode'],
+    serverCols: ['name', 'host', 'username', 'enabled', 'compat_mode', 'collect_via'],
     view: `SELECT v.id, v.server_id, s.name AS server_name, v.vm_guid AS ref, v.name, v.state, v.ip_address, v.ip_source, v.mac_addresses, v.guest_os AS os,
       v.cpu_count, v.memory_mb, s.host AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, ('Generation ' || v.generation) AS extra,
-      v.guest_hostname, v.disk_gb, (v.state IN ('Off', 'Saved')) AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, NULL::text AS folder
+      v.guest_hostname, v.disk_gb, (v.state IN ('Off', 'Saved')) AS is_off, ${MISSING} AS is_missing, FALSE AS is_template, NULL::text AS folder, NULL::text AS vm_type, v.uptime_s AS uptime_s, NULL::text AS pool, NULL::text AS tags, v.generation AS generation, v.first_seen, s.host AS server_host
       FROM hyperv_vms v JOIN hyperv_servers s ON s.id = v.server_id`,
     offLabel: 'Off', svc: () => require('../services/hypervService'), sched: () => require('../services/hypervSchedulerService'),
   },
+};
+
+// What the VM list's CSV carries besides the columns every platform has (the list on screen shows these per platform).
+const CSV_EXTRA = {
+  vmware: [],
+  proxmox: [['vm_type', 'Type'], ['ref', 'VMID'], ['guest_hostname', 'Hostname'], ['disk_gb', 'Disk (GB)'], ['uptime_s', 'Uptime (seconds)'], ['pool', 'Pool'], ['tags', 'Tags'], ['is_template', 'Template'], ['server_host', 'Source host'], ['first_seen', 'First seen']],
+  hyperv: [['guest_hostname', 'Hostname'], ['disk_gb', 'Disk (GB)'], ['generation', 'Generation'], ['uptime_s', 'Uptime (seconds)'], ['first_seen', 'Discovered']],
 };
 
 const guessOsType = (os = '') => (/windows/i.test(os) ? 'Windows' : /esxi/i.test(os) ? 'VMware ESXi' : /linux|ubuntu|debian|centos|rhel|red hat|suse|alma|rocky|l2[46]|other26|oracle/i.test(os) ? 'Linux' : null);
@@ -58,6 +65,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     if (q.state) { p.push(q.state); w.push(`state = $${p.length}`); }
     if (q.server_id) { p.push(parseInt(q.server_id, 10)); w.push(`server_id = $${p.length}`); }
     if (q.vm_id) { p.push(parseInt(q.vm_id, 10)); w.push(`id = $${p.length}`); }
+    if (q.vm_type) { p.push(q.vm_type); w.push(`vm_type = $${p.length}`); }   // Proxmox: qemu | lxc
     for (const c of ['cluster', 'host', 'datacenter']) if (q[c]) { p.push(q[c]); w.push(`${c} = $${p.length}`); }
     if (q.stale === '1') w.push('(is_missing OR is_off)');
     if (q.q) { p.push(`%${String(q.q).replace(/[%_\\]/g, '\\$&')}%`); w.push(`(name ILIKE $${p.length} OR ip_address ILIKE $${p.length} OR os ILIKE $${p.length} OR array_to_string(mac_addresses, ',') ILIKE $${p.length})`); }
@@ -140,8 +148,8 @@ module.exports = function buildDiscoveryController(typeKey) {
     audit(req, 'export', typeKey, null, { rows: rows.length });
     sendCsv(res, `${typeKey}-vms-${new Date().toISOString().slice(0, 10)}.csv`,
       [['server_name', 'Server'], ['name', 'Name'], ['state', 'State'], ['ip_address', 'IP'], ['mac_addresses', 'MAC addresses'], ['os', 'OS'], ['cpu_count', 'CPU'], ['memory_mb', 'Memory (MB)'],
-       ['datacenter', 'Datacenter'], ['cluster', 'Cluster'], ['host', 'Host / Node'], ['snapshot_count', 'Snapshots'], ['last_seen', 'Last seen']].map(([key, label]) => ({ key, label })),
-      rows.map((r) => ({ ...r, mac_addresses: (r.mac_addresses || []).join(' ') })));
+       ['datacenter', 'Datacenter'], ['cluster', 'Cluster'], ['host', 'Host / Node'], ['snapshot_count', 'Snapshots'], ['last_seen', 'Last seen'], ...CSV_EXTRA[typeKey]].map(([key, label]) => ({ key, label })),
+      rows.map((r) => ({ ...r, mac_addresses: (r.mac_addresses || []).join(' '), is_template: r.is_template ? 'Yes' : 'No' })));
   };
 
   const dashboard = async (req, res) => {

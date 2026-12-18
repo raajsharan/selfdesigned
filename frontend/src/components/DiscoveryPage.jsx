@@ -27,6 +27,8 @@ const SERVER_FIELDS = {
     { name: 'username', label: 'Username', required: true, help: 'An administrator of the host, e.g. Administrator or DOMAIN\\user', max: 128 }, { name: 'password', label: 'Password', type: 'password', required: true },
     { name: 'compat_mode', label: 'Compatibility mode (host has PowerShell older than 5.1)', type: 'bool', default: false,
       help: 'Reads the VMs without the Ansible Windows modules, which stop with "Ansible requires PowerShell v5.1" on an older host. It turns itself on when a host answers that. The host still needs PowerShell 3.0 or newer and the Hyper-V module. To fix it for good, install PowerShell 5.1 (Windows Management Framework 5.1) on the host, then turn this off.' },
+    { name: 'collect_via', label: 'Collection method', type: 'select', required: true, default: 'ansible', options: [{ value: 'ansible', label: 'Ansible (SSH or WinRM)' }, { value: 'pwsh', label: 'PowerShell on this server (WinRM)' }],
+      help: 'PowerShell reads the host with Invoke-Command over WinRM (port 5986 or 5985) and does not use Ansible, so "Ansible requires PowerShell v5.1" cannot happen; the host needs PowerShell 3.0 or newer and the Hyper-V module. It needs pwsh on the server that runs this tool (see the README).' },
     { name: 'enabled', label: 'Enabled', type: 'bool', default: true }],
 };
 const HOST_WORD = { vmware: 'Host', proxmox: 'Node', hyperv: 'Hyper-V host' };
@@ -56,6 +58,56 @@ function MacCell({ macs }) {
       </Popover>)}</span>
   );
 }
+
+// ---- The VM list of Proxmox and Hyper-V: the columns of the other Inventory Tool (VMware keeps its own).
+const dash = (v) => (v === null || v === undefined || v === '' ? '-' : v);
+const gbOf = (mb) => (mb ? Math.round(mb / 102.4) / 10 : '-');   // MB -> GB, one decimal
+const diskOf = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? '-' : Math.round(Number(v) * 10) / 10);
+const uptimeOf = (sec) => {
+  if (sec === null || sec === undefined || sec === '' || !Number.isFinite(Number(sec))) return '-';
+  const n = Number(sec); const d = Math.floor(n / 86400); const h = Math.floor((n % 86400) / 3600); const m = Math.floor((n % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+};
+const whenOf = (v) => (v ? dayjs(v).format('D MMM YYYY') : '-');
+const tagList = (v) => { const l = String(v || '').split(/[;,]/).map((x) => x.trim()).filter(Boolean); return l.length ? <span>{l.map((x) => <Tag key={x}>{x}</Tag>)}</span> : '-'; };
+const proxmoxCols = (canWrite, add) => [
+  { title: 'VMID', dataIndex: 'ref', width: 80 },
+  { title: 'Name', dataIndex: 'name', render: (v) => <b>{v}</b>, ellipsis: true },
+  { title: 'Hostname', dataIndex: 'guest_hostname', ellipsis: true, render: dash },
+  { title: 'Type', dataIndex: 'vm_type', width: 80, render: (v) => (v ? <Tag color={v === 'lxc' ? 'purple' : 'blue'}>{String(v).toUpperCase()}</Tag> : '-') },
+  { title: 'Node', dataIndex: 'host', render: dash },
+  { title: 'Status', dataIndex: 'state', render: stateTag, width: 90 },
+  { title: 'CPUs', dataIndex: 'cpu_count', width: 70, render: dash },
+  { title: 'RAM (GB)', dataIndex: 'memory_mb', width: 90, render: gbOf },
+  { title: 'Disk (GB)', dataIndex: 'disk_gb', width: 90, render: diskOf },
+  { title: 'IPs', dataIndex: 'ip_address', render: dash },
+  { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <MacCell macs={v} /> },
+  { title: 'OS', dataIndex: 'os', ellipsis: true, render: dash },
+  { title: 'Uptime', dataIndex: 'uptime_s', width: 90, render: uptimeOf },
+  { title: 'Snapshots', dataIndex: 'snapshot_count', width: 90 },
+  { title: 'Template', dataIndex: 'is_template', width: 90, render: (v) => (v ? <Tag color="gold">Yes</Tag> : 'No') },
+  { title: 'Pool', dataIndex: 'pool', render: dash },
+  { title: 'Tags', dataIndex: 'tags', render: tagList },
+  { title: 'Source Host', dataIndex: 'server_host', render: dash },
+  { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => (v ? <InvTag r={r} /> : r.is_template ? '-' : canWrite ? <Button size="small" icon={<PlusOutlined />} onClick={() => add(r)}>Add</Button> : <Tag>Not in inventory</Tag>) },
+];
+const hypervCols = () => [
+  { title: 'Name', dataIndex: 'name', render: (v) => <b>{v}</b>, ellipsis: true },
+  { title: 'Hostname', dataIndex: 'guest_hostname', ellipsis: true, render: dash },
+  { title: 'State', dataIndex: 'state', render: stateTag, width: 90 },
+  { title: 'vCPUs', dataIndex: 'cpu_count', width: 70, render: dash },
+  { title: 'RAM (GB)', dataIndex: 'memory_mb', width: 90, render: gbOf },
+  { title: 'Disk (GB)', dataIndex: 'disk_gb', width: 90, render: diskOf },
+  { title: 'IPs', dataIndex: 'ip_address', render: dash },
+  { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <MacCell macs={v} /> },
+  { title: 'OS', dataIndex: 'os', ellipsis: true, render: dash },
+  { title: 'Snapshots', dataIndex: 'snapshot_count', width: 90 },
+  { title: 'Generation', dataIndex: 'generation', width: 100, render: dash },
+  { title: 'Host', dataIndex: 'host', render: dash },
+  { title: 'Discovered', dataIndex: 'first_seen', render: whenOf },
+];
+// The State filter of the VM list: what each platform reports. VMware keeps its list as it was (no State filter).
+const VM_STATES = { proxmox: ['running', 'stopped', 'paused'], hyperv: ['Running', 'Off', 'Paused', 'Saved'] };
 
 /**
  * "Filled" tab: Name, Status, IP Address, MAC, OS Version and Host IP Address of every VM. A VM that has no IP gets it from the uploaded MAC mapping files
@@ -164,7 +216,7 @@ export default function DiscoveryPage({ type, title, sub }) {
   const { message } = App.useApp(); const { canWrite } = useAuth();
   const t = useServerTable(`/${type}/vms`, {}, 50);
   const [servers, setServers] = useState([]); const [running, setRunning] = useState(false);
-  const [tab, setTab] = useState('vms'); const [data, setData] = useState({});   const [sched, setSched] = useState(null);
+  const [tab, setTab] = useState('vms'); const [data, setData] = useState({});   const [sched, setSched] = useState(null); const [addVm, setAddVm] = useState(null);
 
   useEffect(() => { api.get(`/${type}/servers`).then((r) => setServers(r.data)); api.get(`/${type}/schedule`).then((r) => setSched(r.data)); }, [type]);
   const loadTab = useCallback(async (k) => {
@@ -196,7 +248,7 @@ export default function DiscoveryPage({ type, title, sub }) {
   };
   const saveSched = async (patch) => { const n = { ...sched, ...patch }; setSched(n); try { setSched((await api.put(`/${type}/schedule`, n)).data); } catch (e) { message.error(errMsg(e)); } };
 
-  const vmCols = [
+  const vmwareCols = [
     { title: 'Name', dataIndex: 'name', render: (v) => <b>{v}</b>, ellipsis: true }, { title: 'State', dataIndex: 'state', render: stateTag, width: 90 },
     { title: 'IP', dataIndex: 'ip_address', render: (v) => v || '-' }, { title: 'MAC', dataIndex: 'mac_addresses', render: (v) => <MacCell macs={v} /> },
     { title: 'OS', dataIndex: 'os', ellipsis: true, render: (v) => v || '-' }, { title: HOST_WORD[type], dataIndex: 'host', render: (v) => v || '-' },
@@ -204,6 +256,7 @@ export default function DiscoveryPage({ type, title, sub }) {
     { title: 'CPU / RAM', render: (_, r) => `${r.cpu_count || '-'} / ${r.memory_mb ? `${Math.round(r.memory_mb / 1024)} GB` : '-'}` },
     { title: 'Inventory', dataIndex: 'in_inventory', width: 130, render: (v, r) => v ? <InvTag r={r} /> : <Tag>Not in inventory</Tag> },
   ];
+  const vmCols = type === 'proxmox' ? proxmoxCols(canWrite, setAddVm) : type === 'hyperv' ? hypervCols() : vmwareCols;
 
   const d = data;
   const tabs = [
@@ -211,6 +264,8 @@ export default function DiscoveryPage({ type, title, sub }) {
       <div className="toolbar">
         <Input.Search allowClear placeholder="Search name, IP, MAC, OS" style={{ width: 280 }} onSearch={(q) => t.setFilter({ q })} />
         <Select allowClear placeholder="Server" style={{ width: 170 }} options={servers.map((s) => ({ value: s.id, label: s.name }))} onChange={(v) => t.setFilter({ server_id: v })} />
+        {VM_STATES[type] && <Select allowClear placeholder="State" style={{ width: 140 }} options={VM_STATES[type].map((x) => ({ value: x, label: stateLabel(x) }))} onChange={(v) => t.setFilter({ state: v })} />}
+        {type === 'proxmox' && <Select allowClear placeholder="Type" style={{ width: 150 }} options={[{ value: 'qemu', label: 'QEMU VM' }, { value: 'lxc', label: 'LXC container' }]} onChange={(v) => t.setFilter({ vm_type: v })} />}
         <div className="grow" /><Button icon={<DownloadOutlined />} onClick={() => download(`/${type}/vms/export`, `${type}-vms.csv`, t.filters)}>Export CSV</Button>
       </div>
       <Table rowKey="id" size="small" loading={t.loading} dataSource={t.rows} columns={vmCols} pagination={t.pagination} scroll={{ x: 'max-content' }} />
@@ -237,7 +292,7 @@ export default function DiscoveryPage({ type, title, sub }) {
         <InputNumber min={15} max={10080} value={sched.interval_minutes} onChange={(v) => v && setSched({ ...sched, interval_minutes: v })} onBlur={() => saveSched({})} style={{ width: 90 }} /><span>minutes{sched.last_run ? ` (last run ${dayjs(sched.last_run).format('D MMM HH:mm')})` : ''}</span></div>}
       <CrudTable key={tableKey} path={`/${type}/servers`} canEdit={canWrite} createLabel="Add server" fields={SERVER_FIELDS[type]}
         transform={(rows) => { setServers(rows); return rows; }}
-        columns={[{ title: 'Name', dataIndex: 'name', render: (v, r) => (r.compat_mode ? <span>{v}<Tooltip title="This host has a PowerShell older than 5.1, so its VMs are read without Ansible's Windows modules. Turn Compatibility mode off (Edit) after the host is upgraded to PowerShell 5.1."><Tag color="blue" style={{ marginLeft: 8, cursor: 'help' }}>compatibility mode</Tag></Tooltip></span> : v) },
+        columns={[{ title: 'Name', dataIndex: 'name', render: (v, r) => (r.collect_via === 'pwsh' ? <span>{v}<Tooltip title="Read by PowerShell on this server (Invoke-Command over WinRM), not by Ansible."><Tag color="purple" style={{ marginLeft: 8, cursor: 'help' }}>PowerShell</Tag></Tooltip></span> : r.compat_mode ? <span>{v}<Tooltip title="This host has a PowerShell older than 5.1, so its VMs are read without Ansible's Windows modules. Turn Compatibility mode off (Edit) after the host is upgraded to PowerShell 5.1."><Tag color="blue" style={{ marginLeft: 8, cursor: 'help' }}>compatibility mode</Tag></Tooltip></span> : v) },
           { title: 'Host', dataIndex: 'host' }, { title: 'Enabled', dataIndex: 'enabled', render: (v) => (v ? 'Yes' : 'No') },
           { title: 'Last discovery', dataIndex: 'last_discovery_at', render: (v) => (v ? dayjs(v).format('D MMM HH:mm') : 'Never') },
           // The error wraps inside a column of its own width (it can be several sentences) instead of running off the right edge of the page.
@@ -250,6 +305,7 @@ export default function DiscoveryPage({ type, title, sub }) {
     <div className="page">
       <PageHeader title={title} sub={sub} extra={canWrite && <Button type="primary" icon={<CloudSyncOutlined />} loading={running === 'all'} disabled={!!running && running !== 'all'} onClick={() => discover()}>Run discovery</Button>} />
       <Tabs activeKey={tab} onChange={setTab} items={tabs} destroyInactiveTabPane />
+      {type === 'proxmox' && <AddToInventoryModal type={type} vm={addVm} open={!!addVm} onClose={() => setAddVm(null)} onDone={() => { setAddVm(null); t.reload(); }} />}
     </div>
   );
 }

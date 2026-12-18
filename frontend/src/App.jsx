@@ -38,6 +38,7 @@ const Dropdowns = lazy(() => import('./pages/Admin/Lookups').then((m) => ({ defa
 const TagRanges = lazy(() => import('./pages/Admin/Lookups').then((m) => ({ default: m.TagRanges })));
 const ServerModels = lazy(() => import('./pages/Admin/ServerModels'));
 const AddFields = lazy(() => import('./pages/Admin/AddFields'));
+const HypervCollectTest = lazy(() => import('./pages/Admin/HypervCollectTest'));
 const ComplianceConfig = lazy(() => import('./pages/Admin/ComplianceConfig'));
 const MigrationConfig = lazy(() => import('./pages/Admin/MigrationConfig'));
 const TeamsNotifications = lazy(() => import('./pages/Admin/TeamsNotifications'));
@@ -59,7 +60,7 @@ const ROUTES = {
   'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />, 'report-builder': <ReportBuilder />,
   'data-health': <DataHealth />, reconcile: <Reconcile />, 'admin-users': <Users />, 'admin-roles': <Roles />,
   'admin-user-page-control': <UserPageControl />, 'admin-pages': <PagesAdmin />, 'admin-field-library': <FieldLibrary />, 'admin-mac-mapping': <MacMapping />, 'admin-import-records': <ImportRecords />, 'admin-asset-transfer': <AssetTransfer />, 'admin-hostname-pattern': <HostnamePattern />, 'admin-dropdowns': <Dropdowns />,
-  'admin-tag-ranges': <TagRanges />, 'admin-server-models': <ServerModels />, 'admin-add-fields': <AddFields />, 'admin-compliance': <ComplianceConfig />,
+  'admin-tag-ranges': <TagRanges />, 'admin-server-models': <ServerModels />, 'admin-add-fields': <AddFields />, 'admin-hyperv-collect': <HypervCollectTest />, 'admin-compliance': <ComplianceConfig />,
   'admin-migration-config': <MigrationConfig />, 'admin-teams': <TeamsNotifications />, 'admin-backup': <Backup />,
   'admin-audit': <AuditLogs />, 'admin-branding': <Branding />, 'admin-nav-order': <Navigate to="/" replace />,
 };

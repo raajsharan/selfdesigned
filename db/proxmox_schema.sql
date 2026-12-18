@@ -62,6 +62,10 @@ ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS guest_hostname VARCHAR(255);
 -- detached (record_id empty) meanwhile, and switched on again when the record comes back.
 ALTER TABLE proxmox_servers ADD COLUMN IF NOT EXISTS detached_record_id BIGINT;
 
+-- Seconds since the guest started (a running guest only) and its resource pool, for the VM list.
+ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS uptime_s BIGINT;
+ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS pool VARCHAR(128);
+
 -- A Proxmox Datacenter Manager lists the guests of several remotes (clusters) in one server: their VM IDs may repeat, so the remote is part of the key ('' for a Proxmox VE server).
 ALTER TABLE proxmox_vms ADD COLUMN IF NOT EXISTS remote VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE proxmox_vms DROP CONSTRAINT IF EXISTS proxmox_vms_server_id_vmid_type_key;

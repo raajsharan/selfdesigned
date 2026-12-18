@@ -23,7 +23,9 @@
     "test:db": "node --test --test-concurrency=1 test/db-resilience.test.js",
     "test:match": "node --test test/inventory-match.test.js",
     "test:proxmox-host-ip": "node --test test/proxmox-host-ip.test.js",
-    "test:add-fields": "node --test test/add-fields-catalog.test.js"
+    "test:add-fields": "node --test test/add-fields-catalog.test.js",
+    "test:hyperv-pwsh": "node --test test/hyperv-pwsh.test.js",
+    "test:hyperv-collect": "node --test test/hyperv-collect-test.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
