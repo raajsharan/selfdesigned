@@ -55,7 +55,7 @@ export default function AppLayout() {
   const { app_name, logo_data_url } = useBranding();
   const { pages: designed } = usePages();
   const nav = useNavigate(); const loc = useLocation();
-  const [collapsed, setCollapsed] = useState(false); const [pw, setPw] = useState(false);
+  const [collapsed, setCollapsed] = useState(false); const [narrow, setNarrow] = useState(false); const [pw, setPw] = useState(false);
   const [editing, setEditing] = useState(false); const [order, setOrder] = useState([]); const isSuper = user.role === 'superadmin'; const [drag, setDrag] = useState(null); const [over, setOver] = useState(null);
   useEffect(() => { api.get('/nav-order').then((r) => setOrder(r.data)).catch(() => {}); }, []);
   const [openKeys, setOpenKeys] = useState([]);   // sections start closed; the one holding the current page opens with it
@@ -96,14 +96,21 @@ export default function AppLayout() {
   const flatId = groups[0]?.group;
   const items = sections.flatMap((s) => {
     const kids = s.items.filter((i) => isSuper || i.key !== REARRANGE).map((i) => entry(s, i));
-    return s.id === flatId ? kids : [{ key: `g-${s.id}`, icon: <s.icon />, label: s.id, children: kids }];
+    // On the closed sidebar a click on a section icon opens the sidebar (see the Sider below) and opens that section, so the entries the user was after are on screen.
+    return s.id === flatId ? kids : [{ key: `g-${s.id}`, icon: <s.icon />, label: s.id, children: kids, onTitleClick: () => { if (collapsed) setOpenKeys([`g-${s.id}`]); } }];
   });
   const activeId = sections.find((s) => s.items.some((i) => i.key === selKey))?.id;
   useEffect(() => { if (activeId && activeId !== flatId) setOpenKeys([`g-${activeId}`]); }, [activeId, flatId]);   // landing on a page opens its section (and closes the others)
+  // Closing the sidebar closes every section (the menu does that itself); opening it again puts the section of the current page back, unless a click already opened another one.
+  useEffect(() => { if (!collapsed && activeId && activeId !== flatId) setOpenKeys((k) => (k.length ? k : [`g-${activeId}`])); }, [collapsed, activeId, flatId]);
 
   return (
     <Layout style={{ minHeight: '100%' }}>
-      <Sider width={248} collapsible collapsed={collapsed} trigger={null} breakpoint="lg" onBreakpoint={setCollapsed} style={{ overflow: 'auto', height: '100vh', position: 'sticky', top: 0 }}>
+      {/* A click (or Enter / Space) anywhere on the closed sidebar opens it again: the icons, the logo, the empty space and the pop-up of a section, which React lets bubble up to here.
+          On a narrow screen (below the "lg" breakpoint, where the sidebar closes itself) tapping a page icon only goes to that page: opening the sidebar there would squeeze the page to a sliver. */}
+      <Sider width={248} collapsible collapsed={collapsed} trigger={null} breakpoint="lg" onBreakpoint={(broken) => { setNarrow(broken); setCollapsed(broken); }} style={{ overflow: 'auto', height: '100vh', position: 'sticky', top: 0 }}
+        onClick={(e) => { if (collapsed && !(narrow && e.target.closest && e.target.closest('.ant-menu-item'))) setCollapsed(false); }}
+        onKeyDown={(e) => { if (collapsed && (e.key === 'Enter' || e.key === ' ')) { if (e.key === ' ') e.preventDefault(); setCollapsed(false); } }}>
         <div className="sider-logo">{logo_data_url ? <img src={logo_data_url} alt="" /> : null}{!collapsed && <span>{app_name}</span>}</div>
         <Menu theme="dark" mode="inline" selectedKeys={selKey ? [selKey] : []} items={items}
           openKeys={collapsed ? [] : editing ? sections.filter((x) => x.id !== flatId).map((x) => `g-${x.id}`) : openKeys}

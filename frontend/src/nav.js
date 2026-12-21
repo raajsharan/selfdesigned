@@ -9,8 +9,8 @@ import {
 export const NAV = [
   { group: 'Inventory', items: [
     { key: 'dashboard', label: 'Dashboard', path: '/', icon: DashboardOutlined },
-    // Not a menu entry: these are extra tabs on the Dashboard page. It stays in this list so Roles and User Page Control can grant it, and /overview opens the tabs for a user who has no Dashboard.
-    { key: 'overview', label: 'Dashboard Overview tabs', path: '/overview', icon: AreaChartOutlined, hidden: true },
+    // These are extra tabs on the Dashboard page, so the entry is hidden from the menu for anyone who has the Dashboard (hiddenWhen). A user who has these tabs but no Dashboard keeps the entry, because /overview is their only way in. It also stays in this list so Roles and User Page Control can grant it.
+    { key: 'overview', label: 'Dashboard Overview tabs', path: '/overview', icon: AreaChartOutlined, hiddenWhen: 'dashboard' },
     { key: 'decommissioned', label: 'Decommissioned', path: '/decommissioned', icon: StopOutlined },
     { key: 'recycle-bin', label: 'Recycle Bin', path: '/recycle-bin', icon: DeleteOutlined },
     { key: 'search', label: 'Global Search', path: '/search', icon: SearchOutlined },
@@ -66,5 +66,7 @@ export const rankFrom = (order) => (k) => { const i = order.indexOf(k); return i
 /** Apply the saved order within each group. */
 export function orderedGroups(allowed, order = []) {
   const rank = rankFrom(order);
-  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.hidden && allowed.has(i.key)).sort((a, b) => rank(a.key) - rank(b.key) || 0) })).filter((g) => g.items.length);
+  // An entry that is hidden for people who have the page it belongs to (hiddenWhen) is never in the saved order, because the editor only lists what it shows. It takes the place of that page.
+  const rk = (i) => (i.hiddenWhen && order.indexOf(i.key) === -1 && order.indexOf(i.hiddenWhen) !== -1 ? rank(i.hiddenWhen) + 0.5 : rank(i.key));
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.hidden && !(i.hiddenWhen && allowed.has(i.hiddenWhen)) && allowed.has(i.key)).sort((a, b) => rk(a) - rk(b) || 0) })).filter((g) => g.items.length);
 }

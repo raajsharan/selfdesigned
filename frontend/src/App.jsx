@@ -77,7 +77,7 @@ function Routing({ user, loading, pages, unavailable, retry }) {
   // The saved sign-in could not be checked (a busy server, a database blip): the token is kept, so a retry signs in again without a password.
   if (!user && unavailable) return <Result status="warning" title="The server did not answer" subTitle={unavailable} extra={<Button type="primary" onClick={retry}>Try again</Button>} />;
   if (!user) return <Routes><Route path="/login" element={<Login />} /><Route path="*" element={<Navigate to="/login" replace />} /></Routes>;
-  const first = ALL_ITEMS.find((i) => pages.has(i.key));
+  const first = ALL_ITEMS.find((i) => pages.has(i.key) && !(i.hiddenWhen && pages.has(i.hiddenWhen)));
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />

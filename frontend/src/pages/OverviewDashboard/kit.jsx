@@ -14,7 +14,7 @@ export function useCountUp(target, duration = 700, decimals = 0) {
     if (reducedMotion()) { setValue(to); return undefined; }
     const scale = 10 ** decimals; const start = performance.now(); let raf = 0;
     const step = (ts) => {
-      const p = Math.min((ts - start) / duration, 1);
+      const p = Math.max(0, Math.min((ts - start) / duration, 1));   // the first frame can be stamped a few ms before `start`: never a negative step
       setValue(Math.round(to * scale * (1 - (1 - p) ** 3)) / scale);
       if (p < 1) raf = requestAnimationFrame(step);
     };

@@ -5,9 +5,8 @@ import {
 } from '@ant-design/icons';
 import { DonutChart } from './charts.jsx';
 import { CardTitle, Expandable, MiniBar, SplitBar, StatCard, StatGrid } from './kit.jsx';
-import { OS_COLOR, ago, int, osKind, osLabel } from './helpers';
+import { ELSE_NAME, OS_COLOR, OS_PALETTE, ago, int, osKind, osLabel } from './helpers';
 
-const OS_PALETTE = ['#40a9ff', '#faad14', '#13a8a8', '#722ed1', '#eb2f96', '#52c41a', '#fa541c', '#8c8c8c'];
 const C = { on: '#52c41a', off: '#ff7a45', paused: '#faad14', saved: '#8c8c8c' };
 // What each platform calls its states, and the colour and icon of its card.
 const WORDS = {
@@ -28,7 +27,7 @@ function NewVms({ rows, days }) {
     <Card className="ov-card" title={<CardTitle icon={<RocketOutlined />} color="#d46b08" bg="rgba(250,140,22,0.14)" title="New VMs"
       sub={`VMs discovery first saw in the last ${days} days (the first discovery of a server is not counted as new)`} />}
       extra={<Badge count={rows.length} showZero overflowCount={999} color={rows.length ? '#fa8c16' : '#8c8c8c'} />}>
-      <Table size="small" rowKey={(r) => `${r.platform}-${r.server}-${r.name}-${r.first_seen}`} dataSource={rows} rowClassName="ov-row" scroll={{ x: 'max-content' }}
+      <Table size="small" rowKey={(r) => `${r.platform}-${r.id}`} dataSource={rows} rowClassName="ov-row" scroll={{ x: 'max-content' }}
         pagination={rows.length > 5 ? { pageSize: 5, size: 'small', showSizeChanger: false } : false} locale={{ emptyText: `No new VMs in the last ${days} days` }}
         columns={[
           { title: 'Platform', dataIndex: 'label', width: 100, render: (v, r) => <Tag color={TAG[r.platform]}>{v}</Tag> },
@@ -61,12 +60,15 @@ function HostTable({ p, w }) {
   return <Table size="small" rowKey="name" dataSource={p.by_host} columns={columns} rowClassName="ov-row" scroll={{ x: 'max-content' }} pagination={p.by_host.length > 10 ? { pageSize: 10, size: 'small', showSizeChanger: false } : false} locale={{ emptyText: 'No hosts yet' }} />;
 }
 
+/** The OS rows with the VMs of the operating systems the server did not list as one "Everything else" row, so the table adds up to the VM total. */
+const withRest = (rows, other) => (other > 0 ? [...rows, { name: ELSE_NAME, n: other }] : rows);
+
 function OsTable({ rows, color }) {
   const total = rows.reduce((s, r) => s + r.n, 0); const max = rows.reduce((m, r) => Math.max(m, r.n), 0);
   return (
     <Table size="small" rowKey="name" dataSource={rows} rowClassName="ov-row" pagination={rows.length > 8 ? { pageSize: 8, size: 'small', showSizeChanger: false } : false} locale={{ emptyText: 'No VMs yet' }}
       columns={[
-        { title: 'Operating system', dataIndex: 'name', ellipsis: true, render: (v) => <span className="ov-os"><OsIcon os={v} />{osLabel(v)}</span> },
+        { title: 'Operating system', dataIndex: 'name', ellipsis: true, render: (v) => (v === ELSE_NAME ? <span className="ov-os"><QuestionCircleOutlined style={{ color: OS_COLOR.other }} />{v}</span> : <span className="ov-os"><OsIcon os={v} />{osLabel(v)}</span>) },
         { title: 'VMs', dataIndex: 'n', align: 'right', width: 80, render: (v) => int(v) },
         { title: 'Share', dataIndex: 'n', width: 140, render: (v) => <span className="ov-pair"><MiniBar count={v} max={max} color={color} width={60} /><Typography.Text type="secondary" style={{ fontSize: 12 }}>{total ? `${((v / total) * 100).toFixed(1).replace(/\.0$/, '')}%` : '—'}</Typography.Text></span> },
       ]} />
@@ -88,7 +90,7 @@ function PlatformCard({ p, index }) {
       {p.platform === 'proxmox' && <p className="ov-chart-note" style={{ marginBottom: 12 }}>{int(p.qemu)} QEMU virtual machines and {int(p.lxc)} LXC containers. Templates are not counted.</p>}
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Expandable title={`By ${p.host_label}`} extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>{int(p.by_host.length)}</Typography.Text>} index={index}><HostTable p={p} w={w} /></Expandable>
-        <Expandable title="Operating systems" defaultOpen={false} extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>{int(p.by_os.length)}</Typography.Text>} index={index}><OsTable rows={p.by_os} color={w.color} /></Expandable>
+        <Expandable title="Operating systems" defaultOpen={false} extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>{int(p.by_os.length)}</Typography.Text>} index={index}><OsTable rows={withRest(p.by_os, p.by_os_other)} color={w.color} /></Expandable>
       </Space>
     </Card>
   );
@@ -100,8 +102,12 @@ export default function Infrastructure({ data, chartTheme }) {
   const sum = (k) => list.reduce((s, p) => s + (p[k] || 0), 0);
   // The operating systems of every platform in one list (names are summed), the eight largest as slices.
   const merged = new Map(); list.forEach((p) => p.by_os.forEach((o) => { const k = osLabel(o.name); merged.set(k, (merged.get(k) || 0) + o.n); }));
-  const osRows = [...merged].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
-  const slices = osRows.length > 8 ? [...osRows.slice(0, 8), { name: 'Everything else', n: osRows.slice(8).reduce((s, r) => s + r.n, 0) }] : osRows;
+  const named = [...merged].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  // plus the VMs of the operating systems beyond the 30 each platform lists (by_os_other): everything is counted, so the donut adds up to Total VMs
+  const rest = sum('by_os_other');
+  const osRows = withRest(named, rest);
+  const restOfNamed = named.slice(8).reduce((s, r) => s + r.n, 0) + rest;
+  const slices = named.length > 8 || rest > 0 ? [...named.slice(0, 8), { name: ELSE_NAME, n: restOfNamed }] : named;
   return (
     <div>
       <NewVms rows={data.new_vms} days={data.new_vm_days} />
@@ -116,7 +122,7 @@ export default function Infrastructure({ data, chartTheme }) {
 
       <Card className="ov-card ov-gap" title={<CardTitle icon={<DeploymentUnitOutlined />} color="#0e7490" bg="rgba(6,182,212,0.14)" title="Operating systems across all platforms" sub="Discovered VMs by guest operating system" />}>
         <Row gutter={[24, 16]} align="middle">
-          <Col xs={24} lg={10}><DonutChart rows={slices} colors={OS_PALETTE} theme={chartTheme} centerLabel="VMs" height={280} /></Col>
+          <Col xs={24} lg={10}><DonutChart rows={slices} colors={OS_PALETTE} theme={chartTheme} centerLabel="VMs" noun="VMs" height={280} /></Col>
           <Col xs={24} lg={14}><OsTable rows={osRows} color="#13a8a8" /></Col>
         </Row>
       </Card>

@@ -13,6 +13,8 @@
 //   applicable      in scope and an agent can be installed (utils/agentOs: Windows and Linux servers, not ESXi / Proxmox VE hosts, not appliances)
 //   agent installed the stored check (nessus_status / me_agent_status) says installed and has no error. Only the checks the tool itself stored are read: nothing here
 //                   calls Endpoint Central or any host, so the page stays quick; the page says "n of m checked" so a missing check is never shown as "not installed".
+//                   Nessus figures are for users who may open "Nessus status" and ManageEngine figures for users who may open "Software status" (the pages that show the same
+//                   checks): with only one of them the coverage is that agent's, with neither there is no agent figure at all.
 //   hypervisor host an ESXi / Proxmox VE host (by OS type); everything else is a server
 const db = require('../config/db');
 const { pageKey } = require('../config/pages');
@@ -26,12 +28,16 @@ const SLICES = 8;            // chart slices before "Everything else"
 const ALERT_LIMIT = 50;
 const NEW_VM_DAYS = 7;
 const NEW_VM_LIMIT = 100;
+const OS_LIMIT = 30;         // operating-system names listed per discovery platform; the VMs of the others are counted in by_os_other
 const HEALTH_WEIGHTS = { patching: 40, agents: 40, discovery: 20 };
 const HOST_OS = /esxi|proxmox|\bvmware\b/i;
 const WINDOWS_OS = /windows|\bhyper-?v\b/i;
 const LINUX_OS = /linux|centos|rhel|red ?hat|ubuntu|debian|rocky|alma|suse|fedora|photon|oracle/i;
 const NOT_HOST_OS = /photon|appliance/i;
-const AUTH_ERROR = /auth|credential|password|login|unauthori[sz]ed|forbidden|access denied|\b40[13]\b|permission/i;
+// What a failed discovery says when the fault is the credentials: a rejected login (HTTP 401 / 403: the discovery services always write the status as "HTTP <code>", so a host name that happens to hold 401 is not a match), "Authentication failed", no login saved. A login answered by a
+// server error ("login -> HTTP 502") or a network error is not a credential problem, so the bare word "login" is not enough.
+const AUTH_ERROR = /authenticat|authori[sz](?:ed|ation)|credential|password|no login saved|(?:rejected|invalid|incorrect|wrong)\b[^.]{0,24}\b(?:login|user ?name|token)|login\b[^.]{0,12}\b(?:failed|rejected|denied)|access (?:is )?denied|forbidden|HTTP[ /:=]*40[13]\b|permission/i;
+const isAuthError = (text) => AUTH_ERROR.test(String(text || ''));
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const clampInt = (v, lo, hi, dflt) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
@@ -50,20 +56,29 @@ const asLocations = (map) => ranked(map).map((r) => ({ location: r.name, count: 
 
 /**
  * The weighted score: patching 40, agents 40, discovery 20. A part that has no data (no records, no check, no discovery server) is left out and the weights of the
- * others are scaled up, so a missing part never counts as 0 %. Returns { score: number|null, parts: [{ key, percent, weight }] }.
+ * others are scaled up, so a missing part never counts as 0 %. Returns { score: number|null, parts: [{ key, percent, weight, share }] }: `weight` is the nominal weight,
+ * `share` the percentage of the score the part really has once the missing parts are left out (what the page prints).
  */
 function healthScore({ patching, agents, discovery }) {
-  const parts = Object.entries({ patching, agents, discovery }).filter(([, p]) => p !== null && p !== undefined).map(([key, percent]) => ({ key, percent, weight: HEALTH_WEIGHTS[key] }));
-  const w = parts.reduce((s, p) => s + p.weight, 0);
+  const present = Object.entries({ patching, agents, discovery }).filter(([, p]) => p !== null && p !== undefined);
+  const w = present.reduce((s, [key]) => s + HEALTH_WEIGHTS[key], 0);
+  const parts = present.map(([key, percent]) => ({ key, percent, weight: HEALTH_WEIGHTS[key], share: w ? Math.round((HEALTH_WEIGHTS[key] / w) * 100) : 0 }));
   return { score: w ? Math.round(parts.reduce((s, p) => s + p.percent * p.weight, 0) / w) : null, parts };
+}
+
+/** Whether the patching target is met: from the exact share, as the Weekly Report does (the rounded percentage on the page could read 90 for 89.99). null with nothing in scope. */
+function meetsTarget(patched, scope, target) {
+  return scope > 0 ? (patched / scope) * 100 >= target : null;
 }
 
 /**
  * Fold the grouped rows (one per page / status / OS / location / department / patching type, with their counts) into every figure of the Inventory view.
  * `rows` carry: page_id, status, os, location, department, patching, n, patched, n_checked, n_installed, m_checked, m_installed, both.
- * `pages` = Map(page_id -> { slug, title }). Pure: no database.
+ * `pages` = Map(page_id -> { slug, title }). `access` = { nessus, me }: which agent's checks the user may see (both by default). A closed agent adds nothing to any figure;
+ * with one agent open "both" is that agent's installs. Pure: no database.
  */
-function fold(rows, pages, days) {
+function fold(rows, pages, days, access = {}) {
+  const canN = access.nessus !== false; const canM = access.me !== false;
   const T = { total: 0, hosts: 0, scope: 0, patched: 0, active: 0, windows: 0, linux: 0 };
   const A = { applicable: 0, both: 0, n: { installed: 0, checked: 0 }, m: { installed: 0, checked: 0 } };
   const by = { status: new Map(), os: new Map(), location: new Map(), department: new Map(), patching: new Map(), page: new Map() };
@@ -82,19 +97,20 @@ function fold(rows, pages, days) {
     if (EXCLUDED_STATUSES.includes(r.status)) continue;
     T.scope += n; T.patched += num(r.patched);
     if (!agentOs(r.os === NOT_SET ? '' : r.os, p.slug, p.title)) continue;
-    A.applicable += n; A.both += num(r.both);
-    A.n.installed += num(r.n_installed); A.n.checked += num(r.n_checked); A.m.installed += num(r.m_installed); A.m.checked += num(r.m_checked);
+    A.applicable += n; A.both += canN && canM ? num(r.both) : canN ? num(r.n_installed) : canM ? num(r.m_installed) : 0;
+    const nI = canN ? num(r.n_installed) : 0; const nC = canN ? num(r.n_checked) : 0; const mI = canM ? num(r.m_installed) : 0; const mC = canM ? num(r.m_checked) : 0;
+    A.n.installed += nI; A.n.checked += nC; A.m.installed += mI; A.m.checked += mC;
     const l = agentLoc.get(r.location) || { location: r.location, total: 0, nInstalled: 0, mInstalled: 0, nChecked: 0, mChecked: 0 };
-    l.total += n; l.nInstalled += num(r.n_installed); l.mInstalled += num(r.m_installed); l.nChecked += num(r.n_checked); l.mChecked += num(r.m_checked);
+    l.total += n; l.nInstalled += nI; l.mInstalled += mI; l.nChecked += nC; l.mChecked += mC;
     agentLoc.set(r.location, l);
   }
   const anyChecked = A.n.checked + A.m.checked > 0;
   const agentLocations = [...agentLoc.values()].sort((a, b) => b.total - a.total || a.location.localeCompare(b.location)).map((l) => ({
     location: l.location, total: l.total,
-    me: { installed: l.mInstalled, checked: l.mChecked, pct: pct(l.mInstalled, l.total) ?? 0 },
-    nessus: { installed: l.nInstalled, checked: l.nChecked, pct: pct(l.nInstalled, l.total) ?? 0 },
+    me: canM ? { installed: l.mInstalled, checked: l.mChecked, pct: pct(l.mInstalled, l.total) ?? 0 } : null,
+    nessus: canN ? { installed: l.nInstalled, checked: l.nChecked, pct: pct(l.nInstalled, l.total) ?? 0 } : null,
   }));
-  return { T, A, by, loc, agentLocations, anyChecked, days };
+  return { T, A, by, loc, agentLocations, anyChecked, days, access: { nessus: canN, me: canM } };
 }
 
 // ------------------------------------------------------------------------------------------------ the Inventory view
@@ -124,7 +140,7 @@ async function discoveryHealth(user) {
     for (const s of rows) {
       enabled += 1;
       if (!s.last_error) { healthy += 1; continue; }
-      if (alerts.length < ALERT_LIMIT) alerts.push({ platform: key, label, server: s.name, host: s.host, error: String(s.last_error).slice(0, 300), auth: AUTH_ERROR.test(s.last_error), at: s.last_discovery_at });
+      if (alerts.length < ALERT_LIMIT) alerts.push({ platform: key, label, server: s.name, host: s.host, error: String(s.last_error).slice(0, 300), auth: isAuthError(s.last_error), at: s.last_discovery_at });
     }
   }
   return { enabled, healthy, percent: pct(healthy, enabled), alerts, platforms: platforms.map(([k]) => k) };
@@ -145,11 +161,14 @@ async function inventory(user) {
      FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id
      WHERE r.page_id = ANY($1::int[]) AND r.is_deleted = FALSE AND r.is_decommissioned = FALSE ORDER BY r.created_at DESC, r.id DESC LIMIT 8`, [ids])).rows : [];
 
-  const f = fold(grouped, pages, days);
+  // The agent checks are shown on the Nessus status and Software status pages: a user who may not open one of them gets no figure of that agent (see the header).
+  const access = { nessus: user.pages.has('nessus-status'), me: user.pages.has('software-status') };
+  const anyAgent = access.nessus || access.me;
+  const f = fold(grouped, pages, days, access);
   const { T, A, by, loc } = f;
   const health = await discoveryHealth(user);
   const patchingPct = pct(T.patched, T.scope);
-  const agentsPct = f.anyChecked ? pct(A.both, A.applicable) : null;
+  const agentsPct = anyAgent && f.anyChecked ? pct(A.both, A.applicable) : null;
   const score = healthScore({ patching: patchingPct, agents: agentsPct, discovery: health.percent });
   const decommissioned = [...decom.values()].reduce((s, x) => s + x, 0);
   const slugTitle = new Map(pageRows.map((p) => [p.slug, p.title]));
@@ -163,22 +182,23 @@ async function inventory(user) {
     scope: { patch_days: days, patch_target: target, excluded_statuses: EXCLUDED_STATUSES },
     headline: {
       total: T.total, decommissioned, pages: pageRows.length,
-      patching: { patched: T.patched, scope: T.scope, percent: patchingPct, meets_target: patchingPct === null ? null : patchingPct >= target },
-      agents: {
-        applicable: A.applicable, both: A.both, missing: Math.max(0, A.applicable - A.both), percent: agentsPct, checked: f.anyChecked,
-        nessus: { installed: A.n.installed, checked: A.n.checked, percent: pct(A.n.installed, A.applicable) },
-        me: { installed: A.m.installed, checked: A.m.checked, percent: pct(A.m.installed, A.applicable) },
+      patching: { patched: T.patched, scope: T.scope, percent: patchingPct, meets_target: meetsTarget(T.patched, T.scope, target) },
+      // null when the user may open neither agent page; `sources` says which agent the figures are for, and the closed agent's own block is null
+      agents: !anyAgent ? null : {
+        applicable: A.applicable, both: A.both, missing: Math.max(0, A.applicable - A.both), percent: agentsPct, checked: f.anyChecked, sources: { nessus: access.nessus, me: access.me },
+        nessus: access.nessus ? { installed: A.n.installed, checked: A.n.checked, percent: pct(A.n.installed, A.applicable) } : null,
+        me: access.me ? { installed: A.m.installed, checked: A.m.checked, percent: pct(A.m.installed, A.applicable) } : null,
       },
       discovery: { enabled: health.enabled, healthy: health.healthy, percent: health.percent },
       health: score,
     },
     locations: { servers: asLocations(loc.servers), hosts: asLocations(loc.hosts), all: asLocations(loc.all) },
-    agent_locations: f.agentLocations,
+    agent_locations: anyAgent ? f.agentLocations : [],
     assets: {
       total: T.total, hosts: T.hosts, servers: T.total - T.hosts, active: T.active, not_active: T.total - T.active, decommissioned,
       windows: T.windows, linux: T.linux, other_os: Math.max(0, T.total - T.hosts - T.windows - T.linux),
       patched: T.patched, not_patched: Math.max(0, T.scope - T.patched), scope: T.scope,
-      nessus_installed: A.n.installed, me_installed: A.m.installed,
+      nessus_installed: access.nessus ? A.n.installed : null, me_installed: access.me ? A.m.installed : null,
       by_status: ranked(by.status), by_os: ranked(by.os, SLICES), by_location: ranked(by.location, 12), by_department: ranked(by.department, SLICES), by_patching: ranked(by.patching),
       by_page: ranked(by.page).map((r) => ({ slug: r.name, title: slugTitle.get(r.name) || r.name, n: r.n, decommissioned: decom.get(idBySlug.get(r.name)) || 0 })),
       recent,
@@ -219,17 +239,21 @@ async function platform(key) {
   const [{ rows: [totals] }, { rows: hosts }, { rows: os }, { rows: [srv] }, { rows: fresh }] = await Promise.all([
     db.query(`SELECT ${sums} ${from}`),
     db.query(`SELECT ${P.hostSql} AS name, ${sums} ${from} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 200`),
-    db.query(`SELECT ${P.osSql} AS name, COUNT(*)::int AS n ${from} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 30`),
+    db.query(`SELECT ${P.osSql} AS name, COUNT(*)::int AS n ${from} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${OS_LIMIT}`),
     db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE enabled)::int AS enabled, COUNT(*) FILTER (WHERE enabled AND last_error IS NOT NULL)::int AS with_errors, MAX(last_discovery_at) AS last_discovery_at FROM ${P.server}`),
     // A VM is new when it first appeared more than an hour after the first VM of its server did: the first discovery of a server lists everything, and that is not "new".
-    db.query(`SELECT v.name, ${P.ipSql} AS ip, ${P.osSql} AS os, ${P.hostSql} AS host, s.name AS server, v.first_seen
-              ${from} AND v.first_seen >= now() - interval '${NEW_VM_DAYS} days'
-              AND v.first_seen > (SELECT MIN(x.first_seen) FROM ${P.vms} x WHERE x.server_id = v.server_id) + interval '1 hour'
-              ORDER BY v.first_seen DESC LIMIT ${NEW_VM_LIMIT}`),
+    // The first appearance of each server is worked out once (a join), not once per VM: a server added this week has all its VMs among the candidates.
+    db.query(`SELECT v.id, v.name, ${P.ipSql} AS ip, ${P.osSql} AS os, ${P.hostSql} AS host, s.name AS server, v.first_seen
+              FROM ${P.vms} v JOIN ${P.server} s ON s.id = v.server_id
+              JOIN (SELECT server_id, MIN(first_seen) AS first_at FROM ${P.vms} GROUP BY server_id) f ON f.server_id = v.server_id
+              WHERE ${P.where} AND v.first_seen >= now() - interval '${NEW_VM_DAYS} days' AND v.first_seen > f.first_at + interval '1 hour'
+              ORDER BY v.first_seen DESC, v.id DESC LIMIT ${NEW_VM_LIMIT}`),
   ]);
+  // The OS list is the largest OS_LIMIT names; the VMs of the others are counted in by_os_other so the list and the total always add up.
+  const osListed = os.reduce((s, r) => s + num(r.n), 0);
   const out = { platform: key, label: P.label, host_label: P.hostLabel, ...states(totals), servers: srv,
     by_host: hosts.map((h) => ({ name: h.name, ...states(h), ...(P.extra ? { qemu: num(h.qemu), lxc: num(h.lxc) } : {}) })),
-    by_os: os, new_vms: fresh.map((v) => ({ platform: key, label: P.label, ...v })) };
+    by_os: os, by_os_other: Math.max(0, num(totals.total) - osListed), new_vms: fresh.map((v) => ({ platform: key, label: P.label, ...v })) };
   if (P.extra) { out.qemu = num(totals.qemu); out.lxc = num(totals.lxc); }
   return out;
 }
@@ -242,4 +266,4 @@ async function infrastructure(user) {
   return { generated_at: new Date().toISOString(), new_vm_days: NEW_VM_DAYS, platforms, new_vms: newVms };
 }
 
-module.exports = { inventory, infrastructure, fold, healthScore, ranked, states, isHost, pct, EXCLUDED_STATUSES, HEALTH_WEIGHTS, PLATFORMS };
+module.exports = { inventory, infrastructure, fold, healthScore, meetsTarget, isAuthError, ranked, states, isHost, pct, EXCLUDED_STATUSES, HEALTH_WEIGHTS, PLATFORMS, OS_LIMIT };

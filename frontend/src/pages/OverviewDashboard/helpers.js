@@ -10,7 +10,7 @@ export const clampPct = (p) => Math.max(0, Math.min(100, Number(p) || 0));
 // A location is whatever the Location field of a record says ("Boston", "Beijing DC", "Boston Bomgar"). The map only needs a point for it, so this is a plain lookup of
 // well-known cities and sites ([longitude, latitude], the order d3-geo expects) matched by whole word: no geocoding service is called and nothing leaves the browser.
 // A location that matches nothing is not plotted; the card lists it beside the map instead, so nothing is hidden.
-const CITIES = {
+export const CITIES = {
   beijing: [116.4074, 39.9042], burlington: [-71.1912, 42.5048], toronto: [-79.3832, 43.6532], boston: [-71.0589, 42.3601],
   'new york': [-74.006, 40.7128], 'san francisco': [-122.4194, 37.7749], 'san jose': [-121.8863, 37.3382], seattle: [-122.3321, 47.6062], 'los angeles': [-118.2437, 34.0522],
   chicago: [-87.6298, 41.8781], dallas: [-96.797, 32.7767], atlanta: [-84.388, 33.749], washington: [-77.0369, 38.9072], ashburn: [-77.4875, 39.0438], austin: [-97.7431, 30.2672],
@@ -48,28 +48,50 @@ export function plotLocations(rows) {
   return { plotted, unplotted };
 }
 
-const SLOTS = [
-  { dx: 0, dy: -14, anchor: 'middle' }, { dx: 0, dy: 22, anchor: 'middle' }, { dx: -10, dy: -16, anchor: 'end' }, { dx: 10, dy: 2, anchor: 'start' },
-  { dx: -10, dy: 20, anchor: 'end' }, { dx: 10, dy: 20, anchor: 'start' },
+// The picture the map is drawn in and the projection that fits every city of the table above inside it with room for a label (checked for all of them: the southern
+// hemisphere, Auckland and Sydney included, is on the map; Equal Earth, scale 182, centred on 23 E 8 N).
+export const MAP = { width: 800, height: 384, scale: 182, center: [23, 8] };
+
+// Labels are 11 px bold text. A box of `labelWidth(text)` by 13 px is kept for each one, and a label is put where its box meets no other label, no other dot and the edge
+// of the picture: first above the dot, then below, right, left and the four corners; when every place is taken, the one that overlaps least.
+const CHAR_W = 6.4;
+export const labelWidth = (text) => Math.ceil(String(text ?? '').length * CHAR_W) + 4;
+const SLOT_ORDER = [
+  (r) => ({ dx: 0, dy: -(r + 4), anchor: 'middle' }), (r) => ({ dx: 0, dy: r + 13, anchor: 'middle' }), (r) => ({ dx: r + 4, dy: 4, anchor: 'start' }), (r) => ({ dx: -(r + 4), dy: 4, anchor: 'end' }),
+  (r) => ({ dx: r + 2, dy: -(r + 2), anchor: 'start' }), (r) => ({ dx: -(r + 2), dy: -(r + 2), anchor: 'end' }), (r) => ({ dx: r + 2, dy: r + 12, anchor: 'start' }), (r) => ({ dx: -(r + 2), dy: r + 12, anchor: 'end' }),
 ];
+/** The rectangle [x0, y0, x1, y1] the text of a label takes when it is anchored by `slot` at the point (x, y). */
+export function labelBox(x, y, slot, width) {
+  const x0 = slot.anchor === 'start' ? x + slot.dx : slot.anchor === 'end' ? x + slot.dx - width : x + slot.dx - width / 2;
+  return [x0, y + slot.dy - 10, x0 + width, y + slot.dy + 3];
+}
+const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 /**
- * Where to put each label so two sites that are close together (Boston, Burlington and Toronto are within a few hundred km) do not write over each other:
- * the points are grouped into clusters, and inside a cluster every label takes its own slot around the dot. Returns an array parallel to `plotted`.
+ * Where to put each label. `items` = [{ x, y, r, text }] (pixels, in the order of importance: the first one chooses first); `bounds` = { width, height }.
+ * Returns an array parallel to `items` of { dx, dy, anchor } (relative to the dot, as the SVG text needs them).
  */
-export function labelSlots(plotted, near = 9) {
-  const out = new Array(plotted.length).fill(null); const seen = new Set();
-  plotted.forEach((p, i) => {
-    if (seen.has(i)) return;
-    const cluster = [i]; seen.add(i);
-    for (let k = 0; k < cluster.length; k += 1) plotted.forEach((q, j) => {
-      const a = plotted[cluster[k]];
-      if (!seen.has(j) && Math.hypot(a.coords[0] - q.coords[0], a.coords[1] - q.coords[1]) < near) { seen.add(j); cluster.push(j); }
-    });
-    cluster.sort((a, b) => plotted[a].coords[0] - plotted[b].coords[0] || plotted[a].coords[1] - plotted[b].coords[1]);
-    cluster.forEach((idx, n) => { out[idx] = cluster.length === 1 ? SLOTS[0] : SLOTS[n % SLOTS.length]; });
+export function placeLabels(items, bounds = { width: MAP.width, height: MAP.height }) {
+  const dots = items.map((p) => [p.x - p.r, p.y - p.r, p.x + p.r, p.y + p.r]);
+  const placed = []; const out = [];
+  items.forEach((p, i) => {
+    const w = labelWidth(p.text); let best = null;
+    for (const make of SLOT_ORDER) {
+      const slot = make(p.r); const box = labelBox(p.x, p.y, slot, w);
+      let cost = 0;
+      const outside = (box[2] - box[0]) * (box[3] - box[1]) - overlap(box, [0, 0, bounds.width, bounds.height]);
+      cost += outside * 4;                                                    // off the picture: worse than touching anything
+      for (const q of placed) cost += overlap(box, q);                        // another label
+      dots.forEach((d, j) => { if (j !== i) cost += overlap(box, d) * 2; });  // another site's dot
+      if (best === null || cost < best.cost) best = { cost, slot, box };
+      if (cost === 0) break;
+    }
+    placed.push(best.box); out.push(best.slot);
   });
   return out;
 }
+
+/** A name for an axis: the first `max` characters and an ellipsis (the chart keeps the full name for its tooltip). */
+export const shortLabel = (name, max = 22) => { const s = String(name ?? ''); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
 
 // ------------------------------------------------------------------------------------------------ colours and kinds
 export const LOCATION_COLORS = ['#13a8a8', '#1677ff', '#fa8c16', '#722ed1', '#eb2f96', '#52c41a', '#faad14', '#f5222d'];
@@ -101,6 +123,10 @@ export function osKind(os) {
   return 'other';
 }
 export const OS_COLOR = { windows: '#40a9ff', linux: '#faad14', other: '#8c8c8c' };
+/** The eight slices of an operating-system donut; "Everything else" (a ninth) is always the grey one, so no two categories share a colour. */
+export const OS_PALETTE = ['#40a9ff', '#faad14', '#13a8a8', '#722ed1', '#eb2f96', '#52c41a', '#fa541c', '#2f54eb'];
+export const ELSE_COLOR = '#bfbfbf';
+export const ELSE_NAME = 'Everything else';
 
 /** Words to say how long ago, in the short form used in the activity table ("3 min ago"), without a date library plugin. */
 export function ago(iso, now = Date.now()) {

@@ -15,8 +15,9 @@
   .ov-lift:hover { transform: none; }
 }
 
-.ov-tabbar.page { padding-top: 8px; padding-bottom: 0; }
-.ov-tabbar .ant-tabs-nav { margin: 0; }
+/* the tab bar of the Dashboard page: its edges line up with the page content below it (the page's own padding is 20px 24px, and 12px on a phone) */
+.ov-tabs > .ant-tabs-nav { margin: 0; padding: 8px 24px 0; }
+@media (max-width: 768px) { .ov-tabs > .ant-tabs-nav { padding: 8px 12px 0; } }
 .ov-toolbar { display: flex; justify-content: flex-end; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 8px; }
 .ov-chip { width: 36px; height: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 18px; }
 .ov-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -45,7 +46,7 @@
 .ov-box { color: var(--tone-fg); padding: 12px 16px; border-radius: 8px; }
 :root[data-theme='dark'] .ov-box, :root[data-theme='dark'] .ov-tile-i { color: var(--tone-dark); }
 .ov-box-v { font-size: 22px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.ov-box-l { font-size: 13px; }
+.ov-box-l { font-size: 13px; overflow-wrap: anywhere; }
 .ov-ring { position: relative; width: 110px; height: 110px; flex-shrink: 0; }
 .ov-ring svg { display: block; transform: rotate(-90deg); }
 .ov-ring-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
@@ -80,5 +81,6 @@
 .ov-chart-note { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .ov-help { display: inline-flex; align-items: center; justify-content: center; margin-left: 4px; color: var(--muted); cursor: help; }
 .ov-donut-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 4px; font-size: 12px; color: var(--text); }
+.ov-donut-legend > span { min-width: 0; overflow-wrap: anywhere; }
 .ov-donut-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 .ov-donut-legend b { margin-left: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -74,10 +74,7 @@ export default function OverviewTabs({ estate }) {
     );
   }
 
-  return (
-    <>
-      <div className="page ov ov-tabbar"><Tabs activeKey={tab} onChange={setPicked} items={keys.map((k) => ({ key: k, label: LABELS[k] }))} /></div>
-      {tab === 'estate' ? estate : pane}
-    </>
-  );
+  // The content of the open tab sits inside its tab panel (so the tabs and their panel are tied together for a screen reader and the keyboard); the other panels hold nothing.
+  const items = keys.map((k) => ({ key: k, label: LABELS[k], children: k === tab ? (k === 'estate' ? estate : pane) : null }));
+  return <Tabs className="ov-tabs" activeKey={tab} onChange={setPicked} items={items} destroyInactiveTabPane />;
 }

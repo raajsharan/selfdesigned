@@ -93,27 +93,35 @@ function Activity({ rows }) {
 
 export default function ExecutiveOverview({ data, isDark, chartTheme }) {
   const h = data.headline; const p = h.patching; const a = h.agents; const hs = h.health; const days = data.scope.patch_days;
-  const partText = (hs.parts || []).map((x) => `${x.key} ${x.weight}%`).join(', ');
+  // the share each part really has in the score (the nominal weights only apply when no part is missing)
+  const partText = (hs.parts || []).map((x) => `${x.key} ${x.share}%`).join(', ');
+  // The agent figures are for users who may open the Nessus status and Software status pages: `a` is null when neither is open, and a closed agent has no block.
+  const src = a ? a.sources : { nessus: false, me: false };
+  const agentNames = [src.me && 'ManageEngine', src.nessus && 'Nessus'].filter(Boolean).join(' & ');
+  const checkedText = a ? [src.me && `ManageEngine ${int(a.me.checked)}`, src.nessus && `Nessus ${int(a.nessus.checked)}`].filter(Boolean).join(' and ') : '';
+  const kpiSpan = a ? 6 : 8;
   const hasAlertsCard = (data.discovery_platforms || []).length > 0;
   const hasActivity = Array.isArray(data.recent_activity);
   return (
     <div>
       <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={kpiSpan}>
           <Kpi label="Total Inventory" value={h.total} sub={`${int(h.decommissioned)} decommissioned · ${int(h.pages)} ${h.pages === 1 ? 'page' : 'pages'}`} icon={<BlockOutlined />} delay={0}
             help="Live records (not deleted, not decommissioned) on the inventory pages you may open." />
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={kpiSpan}>
           <Kpi label="Patching Compliance" value={p.percent ?? 0} decimals={1} suffix="%" text={p.percent === null ? '—' : undefined} tone={p.percent === null ? '' : p.meets_target ? 'ov-ok' : 'ov-warn'} delay={60} icon={<SafetyCertificateOutlined />}
             sub={p.percent === null ? 'No records in scope' : `${int(p.patched)} of ${int(p.scope)} patched in the last ${days} days · target ${data.scope.patch_target}%`}
             help={`Records in scope (not NA or Not in Scope) whose last patched date is within the last ${days} days. The threshold and the target are set in Compliance Config; the Weekly Report uses the same rule.`} />
         </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Kpi label="Agent Coverage" value={a.percent ?? 0} decimals={1} suffix="%" text={a.percent === null ? '—' : undefined} delay={120} icon={<ThunderboltOutlined />}
-            sub={!a.checked ? 'No agent check stored yet' : `${int(a.missing)} ${a.missing === 1 ? 'server' : 'servers'} missing an agent`}
-            help="Windows and Linux servers in scope that have both the Nessus and the ManageEngine agent installed, from the checks stored in the tool. ESXi and Proxmox VE hosts and appliances are left out." />
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
+        {a && (
+          <Col xs={24} sm={12} lg={kpiSpan}>
+            <Kpi label="Agent Coverage" value={a.percent ?? 0} decimals={1} suffix="%" text={a.percent === null ? '—' : undefined} delay={120} icon={<ThunderboltOutlined />}
+              sub={!a.checked ? 'No agent check stored yet' : `${int(a.missing)} ${a.missing === 1 ? 'server' : 'servers'} missing an agent`}
+              help={`Windows and Linux servers in scope that have ${src.nessus && src.me ? 'both the Nessus and the ManageEngine agent' : `the ${src.nessus ? 'Nessus' : 'ManageEngine'} agent`} installed, from the checks stored in the tool. ESXi and Proxmox VE hosts and appliances are left out.`} />
+          </Col>
+        )}
+        <Col xs={24} sm={12} lg={kpiSpan}>
           <Kpi label="Infrastructure Health Score" value={hs.score ?? 0} text={hs.score === null ? '—' : undefined} tone="ov-blue" plain delay={180} icon={<FundOutlined />}
             sub={hs.score === null ? 'Nothing to score yet' : `Weighted: ${partText}`}
             help="Patching compliance 40%, agent coverage 40% and discovery health (switched-on servers without an error) 20%. A part with no data is left out and the others count for more, never as 0%." />
@@ -134,25 +142,27 @@ export default function ExecutiveOverview({ data, isDark, chartTheme }) {
         )}
       </Card>
 
-      <Card className="ov-card ov-gap" title={<CardTitle icon={<SafetyCertificateOutlined />} color="#722ed1" bg="rgba(114,46,209,0.12)" title="ManageEngine & Nessus Agent Installation by Location"
+      {a && (
+      <Card className="ov-card ov-gap" title={<CardTitle icon={<SafetyCertificateOutlined />} color="#722ed1" bg="rgba(114,46,209,0.12)" title={`${agentNames} Agent Installation by Location`}
         sub="Share of Windows and Linux servers in scope with the agent installed, from the checks stored in the tool" />}>
         {!a.checked || data.agent_locations.length === 0 ? (
-          <Empty description={a.applicable === 0 ? 'No Windows or Linux servers in scope' : 'No agent check has been stored yet. Run one on the ME Status or Nessus Agent Status page.'} />
+          <Empty description={a.applicable === 0 ? 'No Windows or Linux servers in scope' : `No agent check has been stored yet. Run one on the ${[src.me && 'ME Status', src.nessus && 'Nessus Agent Status'].filter(Boolean).join(' or ')} page.`} />
         ) : (
           <>
             <Row gutter={[24, 24]} align="middle">
               <Col xs={24} lg={14}><WorldMap rows={data.agent_locations.map((r) => ({ location: r.location, count: r.total }))} isDark={isDark} showLinks={false} formatLabel={(r) => r.location} noun="servers" /></Col>
               <Col xs={24} lg={10}>
                 <Space direction="vertical" size={20} style={{ width: '100%' }}>
-                  <AgentRing icon={<SafetyOutlined />} label="ManageEngine" color="#52c41a" rows={data.agent_locations} pick={(r) => r.me} />
-                  <AgentRing icon={<BugOutlined />} label="Nessus Agent" color="#1677ff" rows={data.agent_locations} pick={(r) => r.nessus} />
+                  {src.me && <AgentRing icon={<SafetyOutlined />} label="ManageEngine" color="#52c41a" rows={data.agent_locations} pick={(r) => r.me} />}
+                  {src.nessus && <AgentRing icon={<BugOutlined />} label="Nessus Agent" color="#1677ff" rows={data.agent_locations} pick={(r) => r.nessus} />}
                 </Space>
               </Col>
             </Row>
-            <p className="ov-chart-note">Checked: ManageEngine {int(a.me.checked)} and Nessus {int(a.nessus.checked)} of {int(a.applicable)} servers. A server that was never checked counts as not installed here.</p>
+            <p className="ov-chart-note">Checked: {checkedText} of {int(a.applicable)} servers. A server that was never checked counts as not installed here.</p>
           </>
         )}
       </Card>
+      )}
 
       {(hasAlertsCard || hasActivity) && (
         <Row gutter={[16, 16]} className="ov-gap">

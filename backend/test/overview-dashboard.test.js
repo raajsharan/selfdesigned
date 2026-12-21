@@ -113,14 +113,18 @@ test('setup: users, roles, three designed pages, records, agent checks and disco
   S.key = Object.fromEntries(Object.entries(S.slug).map(([k, s]) => [k, `page:${s}`]));
   const cfg = () => ({ fields: [{ key: 'vm_name', label: 'Name', type: 'text', role: 'name' }, { key: 'ip', label: 'IP', type: 'ip', role: 'ip' }],
     form: { sections: [{ id: 's1', title: 'All', columns: 1, items: [{ key: 'vm_name' }, { key: 'ip' }] }] }, table: { columns: [{ key: 'vm_name' }], filters: [], pageSize: 25, sort: { key: 'vm_name', order: 'asc' } } });
-  S.pid = {};
+  S.pid = {}; S.cfg = cfg;
   for (const k of ['A', 'B', 'C']) S.pid[k] = ok(await api('POST', '/pages', { token: S.admin, body: { slug: S.slug[k], title: S.title[k], kind: 'records', config: cfg() } }), 201, `page ${k}`).id;
   const role = async (name, pages, canWrite) => ok(await api('POST', '/roles', { token: S.admin, body: { name: `ov_${name}_${run}`, pages, can_write: canWrite } }), 201, `role ${name}`);
-  await role('lim', ['overview', S.key.A, 'vmware'], false);          // page A and VMware only, read only
+  // The agent figures need the two agent pages ('nessus-status' for Nessus, 'software-status' for ManageEngine): lim and nodisc hold both, the three roles below test each case.
+  await role('lim', ['overview', S.key.A, 'vmware', 'nessus-status', 'software-status'], false);          // page A and VMware only, read only
   await role('noov', ['dashboard', S.key.A, S.key.B, 'vmware', 'proxmox', 'hyperv'], true);   // everything but the Overview
   await role('bare', ['overview'], false);                            // the Overview and nothing it could show
-  await role('nodisc', ['overview', S.key.A, S.key.B, S.key.C, 'weekly-report'], false);       // all records pages, no discovery page, with the Weekly Report
-  for (const k of ['lim', 'noov', 'bare', 'nodisc']) await mkUser(k, `ov_${k}_${run}`);
+  await role('nodisc', ['overview', S.key.A, S.key.B, S.key.C, 'weekly-report', 'nessus-status', 'software-status'], false);       // all records pages, no discovery page, with the Weekly Report
+  await role('noag', ['overview', S.key.A, S.key.B], false);                                  // records pages, neither agent page (the built-in Viewer is in this position)
+  await role('onlyn', ['overview', S.key.A, S.key.B, 'nessus-status'], false);                // Nessus only
+  await role('onlym', ['overview', S.key.A, S.key.B, 'software-status'], false);              // ManageEngine only
+  for (const k of ['lim', 'noov', 'bare', 'nodisc', 'noag', 'onlyn', 'onlym']) await mkUser(k, `ov_${k}_${run}`);
 
   for (const r of RECS) {
     const ip = `10.${{ A: 61, B: 62, C: 63 }[r.page]}.0.${RECS.filter((x) => x.page === r.page).indexOf(r) + 1}`;
@@ -237,9 +241,49 @@ test('inventory: a user sees only the pages they may open (counts, locations, ti
   assert.ok(d.assets.recent.every((x) => x.page === S.slug.A));
   // a user with no page at all: nothing, and never an invented score
   const b = ok(await inv(S.bare), 200);
-  assert.equal(b.headline.total, 0); assert.equal(b.headline.pages, 0); assert.equal(b.headline.patching.percent, null); assert.equal(b.headline.agents.percent, null);
+  assert.equal(b.headline.total, 0); assert.equal(b.headline.pages, 0); assert.equal(b.headline.patching.percent, null); assert.equal(b.headline.agents, null, 'no agent page: no agent block at all');
   assert.equal(b.headline.discovery.percent, null); assert.equal(b.headline.health.score, null); assert.deepEqual(b.headline.health.parts, []);
   assert.deepEqual(b.assets.by_os, []); assert.deepEqual(b.assets.recent, []); assert.deepEqual(b.agent_locations, []); assert.deepEqual(b.alerts, []);
+});
+
+test('inventory: agent figures only for a user who may open the page that shows them (Nessus status, Software status)', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const e = expectFor(['A', 'B']);
+  // both agent pages: the block names its sources
+  const full = ok(await inv(S.admin), 200).headline.agents;
+  assert.deepEqual(full.sources, { nessus: true, me: true }); assert.ok(full.nessus && full.me);
+  // neither (the built-in viewer is in this position): no agent figure of any kind
+  for (const tok of [S.noag, S.viewer]) {
+    const r = await inv(tok); const d = ok(r, 200);
+    assert.equal(d.headline.agents, null); assert.deepEqual(d.agent_locations, []);
+    assert.equal(d.assets.nessus_installed, null); assert.equal(d.assets.me_installed, null);
+    assert.ok(!d.headline.health.parts.some((p) => p.key === 'agents'), 'no agent part in the score');
+  }
+  const none = ok(await inv(S.noag), 200);
+  assert.equal(none.headline.total, e.total, 'the rest of the page is unaffected');
+  assert.equal(none.headline.patching.percent, e.patchPct);
+  assert.deepEqual(none.headline.health.parts.map((p) => [p.key, p.share]), [['patching', 100]], 'with no discovery page either, patching is the whole score');
+  assert.equal(none.headline.health.score, Math.round(e.patchPct));
+  // Nessus only
+  const n = ok(await inv(S.onlyn), 200); const na = n.headline.agents;
+  assert.deepEqual(na.sources, { nessus: true, me: false }); assert.equal(na.me, null);
+  assert.equal(na.applicable, e.applicable); assert.equal(na.both, e.nInstalled, 'with one agent open, coverage is that agent\'s installs');
+  assert.equal(na.percent, pct1(e.nInstalled, e.applicable)); assert.deepEqual([na.nessus.installed, na.nessus.checked], [e.nInstalled, e.nChecked]);
+  assert.equal(na.checked, e.nChecked > 0);
+  assert.equal(n.assets.nessus_installed, e.nInstalled); assert.equal(n.assets.me_installed, null);
+  assert.ok(n.agent_locations.length > 0);
+  for (const l of n.agent_locations) { assert.equal(l.me, null); assert.equal(l.nessus.installed, e.agentLoc[l.location].n); }
+  assert.ok(n.headline.health.parts.some((p) => p.key === 'agents'));
+  // ManageEngine only
+  const m = ok(await inv(S.onlym), 200); const ma = m.headline.agents;
+  assert.deepEqual(ma.sources, { nessus: false, me: true }); assert.equal(ma.nessus, null);
+  assert.equal(ma.both, e.mInstalled); assert.equal(ma.percent, pct1(e.mInstalled, e.applicable)); assert.deepEqual([ma.me.installed, ma.me.checked], [e.mInstalled, e.mChecked]);
+  assert.equal(m.assets.me_installed, e.mInstalled); assert.equal(m.assets.nessus_installed, null);
+  for (const l of m.agent_locations) { assert.equal(l.nessus, null); assert.equal(l.me.installed, e.agentLoc[l.location].m); }
+  // and nothing of a closed agent leaks through any other field of the answer
+  for (const [tok, closed] of [[S.onlyn, 'me_installed'], [S.onlym, 'nessus_installed']]) {
+    const d = ok(await inv(tok), 200); assert.equal(d.assets[closed], null, `${closed} is closed for this user`);
+  }
 });
 
 test('inventory: discovery health, alerts and the weighted score follow the platforms a user may open', { skip: SKIP }, async (t) => {
@@ -290,7 +334,11 @@ test('infrastructure: power states, hosts, operating systems and templates for e
   assert.deepEqual([hv.total, hv.on, hv.off, hv.saved, hv.paused], [8, 4, 2, 1, 1]);
   assert.deepEqual(hv.by_host.map((h) => [h.name, h.total]), [[`ov-hv-${run}`, 8]]);
   // every list adds up to its platform's total
-  for (const x of [v, p, hv]) { assert.equal(x.by_host.reduce((s, h) => s + h.total, 0), x.total); assert.equal(x.by_os.reduce((s, o) => s + o.n, 0), x.total); }
+  for (const x of [v, p, hv]) {
+    assert.equal(x.by_host.reduce((s, h) => s + h.total, 0), x.total);
+    assert.equal(x.by_os.reduce((s, o) => s + o.n, 0) + x.by_os_other, x.total, 'the OS list and the rest add up to the total');
+    assert.equal(x.by_os_other, 0, 'few operating systems: nothing is left out of the list');
+  }
 });
 
 test('infrastructure: "new" VMs are those first seen in the last 7 days, after the first discovery of their server', { skip: SKIP }, async (t) => {
@@ -305,7 +353,23 @@ test('infrastructure: "new" VMs are those first seen in the last 7 days, after t
   for (const never of ['vm-b0', 'vm-b1', 'vm-b2']) assert.ok(!names.includes(never), `${never}: its server was first discovered yesterday, so none of its VMs is new`);
   assert.ok(!names.includes('px-template'), 'a template is not a VM');
   assert.ok(!names.includes('vm-a8'), 'first seen 10 days ago: older than a week');
-  for (const x of d.new_vms) assert.deepEqual(Object.keys(x).sort(), ['first_seen', 'host', 'ip', 'label', 'name', 'os', 'platform', 'server']);
+  for (const x of d.new_vms) assert.deepEqual(Object.keys(x).sort(), ['first_seen', 'host', 'id', 'ip', 'label', 'name', 'os', 'platform', 'server']);
+  // every row carries its id: the page keys its rows by platform + id (the same-name case is tested below)
+  assert.ok(d.new_vms.every((x) => x.id !== null && x.id !== undefined && String(x.id) !== ''));
+});
+
+test('infrastructure: two VMs with the same name found in one discovery run come back as two rows with different ids', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const sid = (await Q("INSERT INTO vmware_servers (name, host, username, password_encrypted, enabled, last_discovery_at) VALUES ($1,'twin.example.com','u',$2,TRUE,now()) RETURNING id", [`ov-twin-${run}`, `enc:${SENT}`]))[0].id;
+  try {
+    await Q("INSERT INTO vmware_vms (server_id, moid, name, power_state, guest_os, host_name, first_seen) VALUES ($1,'tw-0','twin-old','POWERED_ON','Ubuntu','esx-twin', now() - interval '30 days')", [sid]);
+    await Q("INSERT INTO vmware_vms (server_id, moid, name, power_state, guest_os, host_name, first_seen) VALUES ($1,'tw-1','twin-same','POWERED_ON','Ubuntu','esx-twin', now() - interval '5 minutes'), ($1,'tw-2','twin-same','POWERED_ON','Ubuntu','esx-twin', now() - interval '6 minutes')", [sid]);
+    const rows = ok(await infra(S.admin), 200).new_vms.filter((x) => x.name === 'twin-same');
+    assert.equal(rows.length, 2, 'both VMs are listed');
+    assert.equal(new Set(rows.map((x) => `${x.platform}-${x.id}`)).size, 2, '(platform, id) tells them apart');
+  } finally {
+    await Q('DELETE FROM vmware_vms WHERE server_id = $1', [sid]); await Q('DELETE FROM vmware_servers WHERE id = $1', [sid]);
+  }
 });
 
 test('infrastructure: only the platforms a user may open, and never a credential', { skip: SKIP }, async (t) => {
@@ -330,4 +394,79 @@ test('the guard test knows the page: it is registered and not a report source', 
   assert.ok(PAGES.includes('overview')); assert.ok(VIEWER_PAGES.includes('overview'));
   const { NOT_REPORTABLE } = require('../src/services/reportBuilder/registry');
   assert.ok(NOT_REPORTABLE.overview, 'the Overview is listed as not reportable, with its reason');
+});
+
+// ------------------------------------------------------------------------------------------------ larger data, each test removes what it planted
+test('inventory: the patching target is met from the exact share, as the Weekly Report says (not from the rounded percentage)', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  // 1,979 of 2,200 records patched is 89.95 %: the page shows 90 %, which is still below a target of 90
+  const slug = `ovd-${run}`; const key = `page:${slug}`;
+  const page = ok(await api('POST', '/pages', { token: S.admin, body: { slug, title: `OV Delta ${run}`, kind: 'records', config: S.cfg() } }), 201, 'page D');
+  try {
+    await Q(`INSERT INTO inventory_records (page_id, vm_name, ip_address, server_status, os_type, last_patched_at)
+             SELECT $1, 'ovd-' || g, '10.99.' || (g / 250) || '.' || (g % 250 + 1), 'Active', 'Ubuntu 22.04', CASE WHEN g <= 1979 THEN current_date - 5 ELSE NULL END FROM generate_series(1, 2200) g`, [page.id]);
+    const roleName = `ov_delta_${run}`; const email = `ovdelta-${run}@example.com`;
+    ok(await api('POST', '/roles', { token: S.admin, body: { name: roleName, pages: ['overview', 'weekly-report', key], can_write: false } }), 201, 'role delta');
+    ok(await api('POST', '/users', { token: S.su, body: { email, password: PW, role: roleName } }), 201, 'user delta');
+    const tok = (await api('POST', '/auth/login', { body: { email, password: PW } })).json.token;
+    const d = ok(await inv(tok), 200); const w = ok(await api('GET', '/reports/weekly', { token: tok }), 200);
+    assert.deepEqual([d.headline.patching.scope, d.headline.patching.patched], [2200, 1979]);
+    assert.equal(d.headline.patching.percent, 90, 'rounded to one decimal it reads 90');
+    assert.equal(d.headline.patching.meets_target, false, 'but 89.95 is below the target of 90');
+    assert.equal(w.totals.meets_target, false, 'the Weekly Report says the same');
+    assert.equal(d.headline.patching.meets_target, w.totals.meets_target);
+  } finally {
+    await Q('DELETE FROM inventory_records WHERE page_id = $1', [page.id]); await Q('DELETE FROM inventory_pages WHERE id = $1', [page.id]);
+  }
+});
+
+test('infrastructure: thousands of VMs added this week do not slow the "new VMs" list down, and the fresh ones are still found', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const name = `ov-bulk-${run}`;
+  const sid = (await Q("INSERT INTO vmware_servers (name, host, username, password_encrypted, enabled, last_discovery_at) VALUES ($1,'bulk.example.com','u',$2,TRUE,now()) RETURNING id", [name, `enc:${SENT}`]))[0].id;
+  try {
+    // every VM is a candidate (seen 3 days ago, within the week) but all within an hour of the first one: the first discovery of a server is not "new"
+    await Q(`INSERT INTO vmware_vms (server_id, moid, name, power_state, guest_os, host_name, first_seen)
+             SELECT $1, 'bulk-' || g, 'bulk' || g, 'POWERED_ON', 'Ubuntu', 'esx-bulk', now() - interval '3 days' - make_interval(secs => g % 3000) FROM generate_series(1, 8000) g`, [sid]);
+    await Q(`INSERT INTO vmware_vms (server_id, moid, name, power_state, guest_os, host_name, first_seen)
+             SELECT $1, 'fresh-' || g, 'fresh' || g, 'POWERED_ON', 'Ubuntu', 'esx-bulk', now() - make_interval(mins => g) FROM generate_series(1, 5) g`, [sid]);
+    const t0 = Date.now(); const d = ok(await infra(S.admin), 200); const ms = Date.now() - t0;
+    assert.ok(ms < 3000, `the Infrastructure answer took ${ms} ms with 8,005 new-looking VMs on one server (the per-VM lookup of the server's first VM made it grow with the square of the VM count)`);
+    const mine = d.new_vms.filter((x) => x.server === name).map((x) => x.name).sort();
+    assert.deepEqual(mine, ['fresh1', 'fresh2', 'fresh3', 'fresh4', 'fresh5']);
+    assert.equal(d.platforms.vmware.total, 13 + 8005);
+  } finally {
+    await Q('DELETE FROM vmware_vms WHERE server_id = $1', [sid]); await Q('DELETE FROM vmware_servers WHERE id = $1', [sid]);
+  }
+});
+
+test('infrastructure: more than 30 operating systems: the list and "the rest" always add up to the VM total', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const before = ok(await infra(S.admin), 200).platforms.vmware; const baseline = before.by_os.length;
+  const sid = (await Q("INSERT INTO vmware_servers (name, host, username, password_encrypted, enabled, last_discovery_at) VALUES ($1,'os.example.com','u',$2,TRUE,now()) RETURNING id", [`ov-os-${run}`, `enc:${SENT}`]))[0].id;
+  try {
+    await Q(`INSERT INTO vmware_vms (server_id, moid, name, power_state, guest_os, host_name, first_seen)
+             SELECT $1, 'os-' || g, 'osvm' || g, 'POWERED_ON', 'OS Flavour ' || lpad(g::text, 2, '0'), 'esx-os', now() - interval '30 days' FROM generate_series(1, 35) g`, [sid]);
+    const v = ok(await infra(S.admin), 200).platforms.vmware;
+    assert.equal(v.total, before.total + 35);
+    assert.equal(v.by_os.length, 30, 'the list is the 30 largest');
+    assert.equal(v.by_os_other, baseline + 35 - 30, 'the VMs of the operating systems beyond the 30 are counted, one each here');
+    assert.equal(v.by_os.reduce((s, o) => s + o.n, 0) + v.by_os_other, v.total);
+  } finally {
+    await Q('DELETE FROM vmware_vms WHERE server_id = $1', [sid]); await Q('DELETE FROM vmware_servers WHERE id = $1', [sid]);
+  }
+});
+
+test('inventory: only a rejected login is a "credential error"; a server or network failure is not', { skip: SKIP }, async (t) => {
+  if (!ready(t)) return;
+  const mk = async (suffix, error) => (await Q("INSERT INTO vmware_servers (name, host, username, password_encrypted, enabled, last_error, last_discovery_at) VALUES ($1,$2,'u',$3,TRUE,$4,now()) RETURNING id", [`ov-err-${suffix}-${run}`, `${suffix}.example.com`, `enc:${SENT}`, error]))[0].id;
+  const ids = [await mk('proxy', 'login -> HTTP 502'), await mk('denied', 'Proxmox rejected the login (HTTP 401)'), await mk('down', 'connect ECONNREFUSED 10.0.0.1:8006')];
+  try {
+    const alerts = ok(await inv(S.admin), 200).alerts; const by = (s) => alerts.find((a) => a.server === `ov-err-${s}-${run}`);
+    assert.equal(by('proxy').auth, false, 'a proxy answering 502 to the login is not a wrong password');
+    assert.equal(by('denied').auth, true);
+    assert.equal(by('down').auth, false);
+  } finally {
+    await Q('DELETE FROM vmware_servers WHERE id = ANY($1::int[])', [ids]);
+  }
 });

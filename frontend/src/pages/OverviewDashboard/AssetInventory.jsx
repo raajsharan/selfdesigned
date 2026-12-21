@@ -7,9 +7,8 @@ import {
 } from '@ant-design/icons';
 import { BarChart, ColumnChart, DonutChart } from './charts.jsx';
 import { Box, CardTitle, MiniBar, Ring, Tile } from './kit.jsx';
-import { LOCATION_COLORS, ago, int, locationColor, statusTone } from './helpers';
+import { LOCATION_COLORS, OS_PALETTE, ago, int, locationColor, statusTone } from './helpers';
 
-const OS_PALETTE = ['#40a9ff', '#faad14', '#13a8a8', '#722ed1', '#eb2f96', '#52c41a', '#fa541c', '#8c8c8c'];
 // Patching types are not good or bad by name, so they take calm colours in turn; only a missing value is grey.
 const PATCH_TONES = ['blue', 'purple', 'cyan', 'yellow', 'green'];
 const patchTone = (name, i) => (/^not set$/i.test(String(name)) ? 'gray' : PATCH_TONES[i % PATCH_TONES.length]);
@@ -44,8 +43,9 @@ export default function AssetInventory({ data, chartTheme }) {
         <Tile icon={<PauseCircleOutlined />} value={a.not_active} label="Not active" tone="orange" />
         <Tile icon={<SafetyCertificateOutlined />} value={a.patched} label={`Patched (${days} days)`} tone="green" />
         <Tile icon={<SafetyCertificateOutlined />} value={a.not_patched} label="Not patched" tone="red" title="Records in scope whose last patched date is older than the threshold, or missing" />
-        <Tile icon={<BugOutlined />} value={a.nessus_installed} label="Nessus agent installed" tone="blue" />
-        <Tile icon={<SafetyOutlined />} value={a.me_installed} label="ManageEngine installed" tone="green" />
+        {/* null = the user may not open that agent's page (Nessus status / Software status): no tile at all, not a zero */}
+        {a.nessus_installed !== null && a.nessus_installed !== undefined && <Tile icon={<BugOutlined />} value={a.nessus_installed} label="Nessus agent installed" tone="blue" />}
+        {a.me_installed !== null && a.me_installed !== undefined && <Tile icon={<SafetyOutlined />} value={a.me_installed} label="ManageEngine installed" tone="green" />}
         <Tile icon={<WindowsOutlined />} value={a.windows} label="Windows" tone="blue" />
         <Tile icon={<LinuxOutlined />} value={a.linux} label="Linux" tone="yellow" />
         <Tile icon={<QuestionCircleOutlined />} value={a.other_os} label="Other / unknown OS" tone="gray" />

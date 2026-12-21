@@ -124,3 +124,78 @@ test('the platform definitions never select a credential column', () => {
 test('the figures are defined once: excluded statuses are the same two as the Weekly Report', () => {
   assert.deepEqual(svc.EXCLUDED_STATUSES, ['NA', 'Not in Scope']);
 });
+
+// ------------------------------------------------------------------------------------------------ agent figures follow the pages a user may open
+const agentRows = () => [
+  row({ n: 10, location: 'Boston', n_checked: 10, n_installed: 8, m_checked: 9, m_installed: 6, both: 5 }),
+  row({ n: 4, location: 'Beijing', os: 'Ubuntu 22.04', n_checked: 2, n_installed: 2, m_checked: 1, m_installed: 1, both: 1 }),
+];
+
+test('fold: a user who may not open the Nessus page gets no Nessus figure; coverage is the ManageEngine one', () => {
+  const f = svc.fold(agentRows(), pages, 30, { nessus: false, me: true });
+  assert.deepEqual([f.A.n.installed, f.A.n.checked], [0, 0], 'nothing of Nessus is counted');
+  assert.deepEqual([f.A.m.installed, f.A.m.checked], [7, 10]);
+  assert.equal(f.A.both, 7, 'with one agent open, "both" is that agent\'s installs');
+  assert.equal(f.anyChecked, true);
+  for (const l of f.agentLocations) { assert.equal(l.nessus, null, `${l.location}: no Nessus block`); assert.ok(l.me && l.me.installed >= 1); }
+  assert.deepEqual(f.access, { nessus: false, me: true });
+});
+
+test('fold: a user who may not open the Software status page gets no ManageEngine figure; coverage is the Nessus one', () => {
+  const f = svc.fold(agentRows(), pages, 30, { nessus: true, me: false });
+  assert.deepEqual([f.A.m.installed, f.A.m.checked], [0, 0]);
+  assert.deepEqual([f.A.n.installed, f.A.n.checked], [10, 12]);
+  assert.equal(f.A.both, 10);
+  for (const l of f.agentLocations) { assert.equal(l.me, null); assert.ok(l.nessus); }
+});
+
+test('fold: with neither agent page open nothing of either agent is counted and nothing counts as checked', () => {
+  const f = svc.fold(agentRows(), pages, 30, { nessus: false, me: false });
+  assert.deepEqual([f.A.n.installed, f.A.n.checked, f.A.m.installed, f.A.m.checked, f.A.both], [0, 0, 0, 0, 0]);
+  assert.equal(f.anyChecked, false);
+  for (const l of f.agentLocations) { assert.equal(l.me, null); assert.equal(l.nessus, null); }
+  assert.equal(f.A.applicable, 14, 'how many servers an agent could be installed on is not an agent figure');
+});
+
+test('fold: both agents open (the default) is unchanged: "both" is the servers with both installed', () => {
+  const f = svc.fold(agentRows(), pages, 30);
+  assert.equal(f.A.both, 6);
+  assert.deepEqual(f.access, { nessus: true, me: true });
+});
+
+// ------------------------------------------------------------------------------------------------ the patching target, the score shares, the error wording
+test('meetsTarget: from the exact share, as the Weekly Report does, not from the rounded percentage', () => {
+  // 1979 of 2200 is 89.95 %: it rounds to 90 on the page but is below a target of 90
+  assert.equal(svc.pct(1979, 2200), 90);
+  assert.equal(svc.meetsTarget(1979, 2200, 90), false);
+  assert.equal(svc.meetsTarget(1980, 2200, 90), true);
+  assert.equal(svc.meetsTarget(9, 10, 90), true);
+  assert.equal(svc.meetsTarget(8999, 10000, 90), false);
+  assert.equal(svc.meetsTarget(9000, 10000, 90), true);
+  assert.equal(svc.meetsTarget(0, 0, 90), null, 'nothing in scope: no verdict');
+  assert.equal(svc.meetsTarget(5, 5, 100), true);
+});
+
+test('healthScore: every part carries its real share of the score once the missing parts are left out', () => {
+  const all = svc.healthScore({ patching: 80, agents: 60, discovery: 100 });
+  assert.deepEqual(all.parts.map((p) => [p.key, p.weight, p.share]), [['patching', 40, 40], ['agents', 40, 40], ['discovery', 20, 20]]);
+  const two = svc.healthScore({ patching: 80, agents: null, discovery: 100 });
+  assert.deepEqual(two.parts.map((p) => [p.key, p.weight, p.share]), [['patching', 40, 67], ['discovery', 20, 33]], 'weights are nominal, shares add up to 100');
+  assert.equal(two.score, Math.round((80 * 40 + 100 * 20) / 60));
+  const one = svc.healthScore({ patching: null, agents: null, discovery: 70 });
+  assert.deepEqual(one.parts.map((p) => [p.key, p.share]), [['discovery', 100]]);
+  assert.equal(one.score, 70);
+  assert.deepEqual(svc.healthScore({ patching: null, agents: null, discovery: null }), { score: null, parts: [] });
+});
+
+test('isAuthError: a rejected login is a credential problem, a server or network failure is not', () => {
+  for (const text of [
+    'No login saved: enter the username and password (or an API token) for this server', 'Proxmox rejected the login (HTTP 401)', 'Proxmox rejected the API token (HTTP 403)',
+    'Authentication failed (incorrect user name or password)', 'login -> HTTP 401', 'Login failed: invalid credentials (HTTP 401)', 'Access is denied.',
+    'The specified credentials were rejected by the server', 'HTTP 403 Forbidden', 'The user is not authorized for this operation', 'permission denied for this role',
+  ]) assert.equal(svc.isAuthError(text), true, text);
+  for (const text of [
+    'login -> HTTP 500', 'login -> HTTP 502', 'getaddrinfo ENOTFOUND esx-401.lab.local', 'Nothing answers on dc-403: not on SSH (22) or WinRM (5985, 5986)', 'login -> HTTP 503', 'connect ECONNREFUSED 10.0.0.1:8006', 'timed out after 15000 ms', 'getaddrinfo ENOTFOUND pve.example.com',
+    'unable to verify the first certificate: unknown certificate authority', 'Cannot reach 192.168.85.121:8006: the connection was refused', '', null, undefined,
+  ]) assert.equal(svc.isAuthError(text), false, String(text));
+});
