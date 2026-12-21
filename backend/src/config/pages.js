@@ -1,6 +1,6 @@
 // Static page keys (built-in screens). User-designed pages add dynamic keys of the form "page:<slug>".
 const PAGES = [
-  'dashboard', 'decommissioned', 'recycle-bin', 'search', 'migration', 'endpoint-central', 'software-status', 'nessus-status',
+  'dashboard', 'overview', 'decommissioned', 'recycle-bin', 'search', 'migration', 'endpoint-central', 'software-status', 'nessus-status',
   'tenable', 'vmware', 'proxmox', 'hyperv', 'esxi-utilization', 'weekly-report', 'report-builder', 'data-health', 'reconcile',
   'admin-users', 'admin-roles', 'admin-user-page-control', 'admin-pages', 'admin-field-library', 'admin-hostname-pattern', 'admin-mac-mapping', 'admin-import-records', 'admin-asset-transfer', 'admin-dropdowns',
   'admin-tag-ranges', 'admin-server-models', 'admin-add-fields', 'admin-hyperv-collect', 'admin-compliance', 'admin-teams', 'admin-migration-config', 'admin-endpoint-central',
@@ -8,7 +8,7 @@ const PAGES = [
 ];
 const ADMIN_PAGES = PAGES.filter((p) => p.startsWith('admin-'));
 const USER_PAGES = PAGES.filter((p) => !p.startsWith('admin-'));
-const VIEWER_PAGES = ['dashboard', 'decommissioned', 'search', 'migration', 'tenable', 'vmware', 'proxmox', 'hyperv', 'esxi-utilization', 'weekly-report', 'report-builder'];
+const VIEWER_PAGES = ['dashboard', 'overview', 'decommissioned', 'search', 'migration', 'tenable', 'vmware', 'proxmox', 'hyperv', 'esxi-utilization', 'weekly-report', 'report-builder'];
 
 // `dynamic` = also gets every user-designed page. Custom roles pick pages explicitly.
 const BUILTIN_ROLES = {

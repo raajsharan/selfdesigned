@@ -47,6 +47,7 @@ api.use('/hyperv', buildDiscoveryRouter('hyperv'));
 api.use('/hyperv-collect-test', require('./hypervCollectTestRoutes'));
 api.use('/migration', require('./migrationRoutes'));
 api.use('/report-builder', require('./reportBuilderRoutes'));
+api.use('/overview', require('./overviewRoutes'));   // the Overview Dashboard: gated by the 'overview' page, every figure again by the page it comes from
 api.use('/record-import', require('./recordImportRoutes'));
 api.use('/asset-transfer', require('./assetTransferRoutes'));
 api.use('/reports/weekly-pivot', require('./weeklyPivotRoutes'));

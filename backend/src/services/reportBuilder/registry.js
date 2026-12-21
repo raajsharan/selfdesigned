@@ -295,6 +295,7 @@ const BUILTIN = [
 // Every other key of config/pages.js, and why it is not a source. `report-builder` itself is not listed (the guard test knows it).
 const NOT_REPORTABLE = {
   'dashboard': 'Summary figures calculated from the inventory pages, which are sources already.',
+  'overview': 'Summary figures and charts calculated from the inventory pages and the discovery data, which are sources already.',
   'recycle-bin': 'Deleted records are never reported on (a report never includes them); restore or purge them in the Recycle Bin.',
   'search': 'A search screen, not a data set: it looks across inventory pages that are sources already.',
   'endpoint-central': 'Computers and software come live from the Endpoint Central API, so there is nothing stored here to query.',

@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
+import OverviewTabs from './OverviewDashboard/OverviewTabs';
 import { Attention, BarList, COLORS, Donut, Grid, Hero, Kpi, Kpis, PALETTE, Panel, Section, StackBar, int, pct } from '../components/dashkit';
 
 const PLATFORMS = [['vmware', 'VMware', '/vmware'], ['proxmox', 'Proxmox', '/proxmox'], ['hyperv', 'Windows Hypervisor', '/hyperv']];
@@ -12,9 +13,12 @@ const STALE_DAYS = 3;   // a discovery that has not finished for this long is wo
 const MIG_COLOR = { Migrated: COLORS.lav, Pending: COLORS.gry, 'In Progress': COLORS.tan, Blocked: PALETTE[3] };
 
 export default function Dashboard() {
+  const { has } = useAuth();
   const [d, setD] = useState(null);
   useEffect(() => { api.get('/dashboard').then((r) => setD(r.data)); }, []);
-  return d ? <DashboardView d={d} /> : <div className="page"><Spin /></div>;
+  const estate = d ? <DashboardView d={d} /> : <div className="page"><Spin /></div>;
+  // A user with the Overview permission gets extra tabs beside the Estate overview; everyone else sees the Dashboard exactly as before.
+  return has('overview') ? <OverviewTabs estate={estate} /> : estate;
 }
 
 export function DashboardView({ d }) {

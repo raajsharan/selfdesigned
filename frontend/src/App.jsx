@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import LockScreen from './pages/LockScreen';
 const Profile = lazy(() => import('./pages/Profile'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
+const OverviewDashboard = lazy(() => import('./pages/OverviewDashboard'));
 const PageHost = lazy(() => import('./pages/PageHost'));
 const PagesAdmin = lazy(() => import('./pages/Admin/PagesAdmin'));
 const HostnamePattern = lazy(() => import('./pages/Admin/HostnamePattern'));
@@ -54,7 +55,7 @@ function Guard({ page, children }) {
 }
 
 const ROUTES = {
-  dashboard: <Dashboard />,
+  dashboard: <Dashboard />, overview: <OverviewDashboard />,
   decommissioned: <Decommissioned />, 'recycle-bin': <RecycleBin />, search: <GlobalSearch />, migration: <MigrationTracker />,
   vmware: <VMwareDiscovery />, 'esxi-utilization': <EsxiUtilization />, proxmox: <ProxmoxDiscovery />, hyperv: <HypervDiscovery />, tenable: <TenableReport />, 'nessus-status': <NessusStatus />,
   'endpoint-central': <EndpointCentral />, 'software-status': <MEStatus />, 'weekly-report': <WeeklyReport />, 'report-builder': <ReportBuilder />,

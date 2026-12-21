@@ -2,13 +2,15 @@ import {
   DashboardOutlined, LayoutOutlined, StopOutlined, DeleteOutlined, SearchOutlined,
   SwapOutlined, SafetyCertificateOutlined, AppstoreOutlined, ToolOutlined, CloudOutlined, ClusterOutlined, BarChartOutlined,
   HeartOutlined, DiffOutlined, TeamOutlined, UserSwitchOutlined, SettingOutlined, FormOutlined, UnorderedListOutlined, BellOutlined,
-  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined, CloudServerOutlined,
+  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined, CloudServerOutlined, AreaChartOutlined,
 } from '@ant-design/icons';
 
 // key = page key used by the backend for access control.
 export const NAV = [
   { group: 'Inventory', items: [
     { key: 'dashboard', label: 'Dashboard', path: '/', icon: DashboardOutlined },
+    // Not a menu entry: these are extra tabs on the Dashboard page. It stays in this list so Roles and User Page Control can grant it, and /overview opens the tabs for a user who has no Dashboard.
+    { key: 'overview', label: 'Dashboard Overview tabs', path: '/overview', icon: AreaChartOutlined, hidden: true },
     { key: 'decommissioned', label: 'Decommissioned', path: '/decommissioned', icon: StopOutlined },
     { key: 'recycle-bin', label: 'Recycle Bin', path: '/recycle-bin', icon: DeleteOutlined },
     { key: 'search', label: 'Global Search', path: '/search', icon: SearchOutlined },
@@ -64,5 +66,5 @@ export const rankFrom = (order) => (k) => { const i = order.indexOf(k); return i
 /** Apply the saved order within each group. */
 export function orderedGroups(allowed, order = []) {
   const rank = rankFrom(order);
-  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => allowed.has(i.key)).sort((a, b) => rank(a.key) - rank(b.key) || 0) })).filter((g) => g.items.length);
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.hidden && allowed.has(i.key)).sort((a, b) => rank(a.key) - rank(b.key) || 0) })).filter((g) => g.items.length);
 }

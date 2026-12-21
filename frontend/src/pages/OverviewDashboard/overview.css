@@ -1,0 +1,84 @@
+/* The Overview Dashboard. Every class starts with "ov-". Colours come from the app's own variables (--surface, --border, --text, --muted), so light and dark both work. */
+@keyframes ov-fadein { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.ov { display: block; }
+.ov-card { position: relative; animation: ov-fadein .45s cubic-bezier(.22, 1, .36, 1) both; }
+.ov-lift { overflow: hidden; transition: transform .2s ease, box-shadow .2s ease; }
+.ov-lift::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2.5px; background: linear-gradient(90deg, #2F6FED, #34D399); transform: scaleX(0); transform-origin: left center; transition: transform .35s cubic-bezier(.22, 1, .36, 1); }
+.ov-lift:hover::before { transform: scaleX(1); }
+.ov-lift:hover { transform: translateY(-3px); box-shadow: 0 8px 20px rgba(0, 0, 0, .09); }
+:root[data-theme='dark'] .ov-lift:hover { box-shadow: 0 8px 20px rgba(0, 0, 0, .45); }
+.ov-row { transition: background .15s ease; }
+.ov-minibar-fill { transition: width .6s cubic-bezier(.22, 1, .36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .ov-card { animation: none; }
+  .ov-lift, .ov-lift::before, .ov-minibar-fill { transition: none; }
+  .ov-lift:hover { transform: none; }
+}
+
+.ov-tabbar.page { padding-top: 8px; padding-bottom: 0; }
+.ov-tabbar .ant-tabs-nav { margin: 0; }
+.ov-toolbar { display: flex; justify-content: flex-end; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 8px; }
+.ov-chip { width: 36px; height: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 18px; }
+.ov-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ov-title h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.25; white-space: normal; }
+.ov-title p { margin: 2px 0 0; font-size: 12px; font-weight: 400; color: var(--muted); line-height: 1.35; white-space: normal; }
+.ov-gap { margin-top: 24px; }
+.ov-gap-s { margin-top: 16px; }
+
+/* headline cards */
+.ov-kpi { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.ov-kpi-l { font-size: 13px; color: var(--muted); }
+.ov-kpi-v { font-size: 32px; font-weight: 800; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; margin: 2px 0; }
+.ov-kpi-s { font-size: 12px; color: var(--muted); }
+.ov-kpi-i { background: #0f172a; color: #fff; padding: 10px; border-radius: 10px; display: inline-flex; font-size: 22px; flex-shrink: 0; }
+:root[data-theme='dark'] .ov-kpi-i { background: #2b3a40; }
+.ov-kpi-i.plain { background: transparent; color: #94a3b8; }
+.ov-ok { color: #389e0d; } .ov-warn { color: #d46b08; } .ov-bad { color: #cf1322; } .ov-blue { color: #1677ff; }
+
+/* tiles, boxes, rings */
+.ov-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.ov-grid.tight { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.ov-tile { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ov-tile-i { color: var(--tone-fg); width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
+.ov-tile-v { font-size: 22px; font-weight: 700; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; }
+.ov-tile-l { overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+.ov-box { color: var(--tone-fg); padding: 12px 16px; border-radius: 8px; }
+:root[data-theme='dark'] .ov-box, :root[data-theme='dark'] .ov-tile-i { color: var(--tone-dark); }
+.ov-box-v { font-size: 22px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ov-box-l { font-size: 13px; }
+.ov-ring { position: relative; width: 110px; height: 110px; flex-shrink: 0; }
+.ov-ring svg { display: block; transform: rotate(-90deg); }
+.ov-ring-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.ov-ring-c b { font-size: 20px; font-weight: 800; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; }
+.ov-ring-c span { font-size: 11px; color: var(--muted); }
+.ov-ring-track { stroke: rgba(140, 140, 140, .2); }
+.ov-mini { display: flex; gap: 14px; align-items: center; }
+.ov-mini-t { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+.ov-legend-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 1px 0; font-size: 12px; color: var(--text); }
+.ov-legend-row > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ov-legend-row > span > i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.ov-legend-row b { font-variant-numeric: tabular-nums; }
+.ov-note { font-size: 12px; color: var(--muted); }
+.ov-minibar { height: 6px; border-radius: 3px; background: rgba(140, 140, 140, .2); overflow: hidden; }
+.ov-minibar > div { height: 100%; border-radius: 3px; }
+.ov-split { display: flex; height: 6px; border-radius: 3px; overflow: hidden; }
+.ov-pair { display: flex; align-items: center; gap: 8px; }
+.ov-os { display: inline-flex; align-items: center; gap: 8px; }
+
+/* the world map */
+.ov-map { width: 100%; height: auto; display: block; }
+.ov-map-empty { padding: 28px 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.ov-donut-c { position: absolute; top: 0; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.ov-donut-c b { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ov-donut-c span { font-size: 12px; color: var(--muted); }
+
+/* the collapsible table card of the infrastructure view */
+.ov-collapse.ant-collapse { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.ov-collapse .ant-collapse-item { border-bottom: none; }
+.ov-collapse .ant-collapse-header { padding: 9px 12px !important; align-items: center !important; }
+.ov-collapse .ant-collapse-content-box { padding: 0 !important; }
+.ov-chart-note { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.ov-help { display: inline-flex; align-items: center; justify-content: center; margin-left: 4px; color: var(--muted); cursor: help; }
+.ov-donut-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 4px; font-size: 12px; color: var(--text); }
+.ov-donut-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.ov-donut-legend b { margin-left: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
