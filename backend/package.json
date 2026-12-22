@@ -27,6 +27,7 @@
     "test:hyperv-pwsh": "node --test test/hyperv-pwsh.test.js",
     "test:hyperv-collect": "node --test test/hyperv-collect-test.test.js",
     "test:overview-pure": "node --test test/overview-dashboard-pure.test.js",
+    "test:login-fields": "node --test test/login-fields.test.js",
     "test:overview": "node --test --test-concurrency=1 test/overview-dashboard.test.js"
   },
   "dependencies": {

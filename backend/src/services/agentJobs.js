@@ -8,13 +8,10 @@ const { decrypt } = require('../utils/crypto');
 const { audit } = require('./auditService');
 const { bad, notFound } = require('../utils/httpError');
 const { agentOs, NOT_APPLICABLE } = require('../utils/agentOs');
+const { loginFields } = require('../utils/loginFields');
 
 const CONCURRENCY = 4;
 const JOB_TTL_MS = 60 * 60 * 1000;
-const names = (s) => String(s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
-/** First field of the page whose key or label matches one of the configured names. */
-const findField = (fields, wanted, password) => names(wanted)
-  .map((n) => fields.find((f) => (f.type === 'password') === password && (String(f.key).toLowerCase() === n || String(f.label || '').toLowerCase() === n))).find(Boolean);
 
 const FAIL_TEXT = { login_failed: 'The password saved on the record was rejected. Nothing was changed. Update it on the record, then retry.', unreachable: (m) => `Could not reach the host. ${m}` };
 const STATE_OF = { present: 'installed', missing: 'not_installed', login_failed: 'login_failed', unreachable: 'failed', failed: 'failed' };
@@ -44,13 +41,16 @@ module.exports = function agentJobs(opts) {
          FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id WHERE p.slug = $1 AND r.id = $2 AND r.is_deleted = FALSE AND r.is_decommissioned = FALSE`, [source, id]);
       const r = rows[0]; if (!r) continue;
       const fields = (r.config && r.config.fields) || [];
-      const uf = findField(fields, cfg.login_user_fields, false); const pf = findField(fields, cfg.login_pass_fields, true);
+      // The names listed in the settings win; otherwise the fields are found by what they are called ("Asset Username", "Asset Password", "SSH Password" ...).
+      const { user: uf, password: pf } = loginFields(fields, cfg);
       const username = uf ? String(r.data[uf.key] || '').trim() : ''; const enc = pf ? r.secrets[pf.key] : null;
       const os = agentOs(r.os_type, source, r.page_title);   // null for VMware ESXi / Proxmox VE hosts and appliances: the agents do not apply
       let skip = null;
       if (!os) skip = NOT_APPLICABLE;
       else if (!(r.ip_address || r.hostname)) skip = 'The record has no IP address or hostname.';
+      else if (!pf) skip = 'No password field was found on the record\'s page. Name it under Install settings, "Record fields holding the login password".';
       else if (!enc) skip = 'No password is saved on the record.';
+      else if (!uf) skip = 'No username field was found on the record\'s page. Name it under Install settings, "Record fields holding the login username".';
       else if (!username) skip = 'No SSH username is saved on the record.';
       const t = {
         source, id: r.id, name: r.vm_name || r.hostname || String(r.id), location: r.location || 'No location', no_location: !String(r.location || '').trim(), os_type: r.os_type,

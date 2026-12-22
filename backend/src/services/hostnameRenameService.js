@@ -12,18 +12,7 @@ const PLAYBOOK = path.resolve(__dirname, '../../ansible/rename_host.yml');
 const LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const JOB_TTL_MS = 60 * 60 * 1000;
 const jobs = new Map();   // in memory: the backend runs as one instance
-const names = (s) => String(s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
-const findField = (fields, wanted, password) => names(wanted).map((n) => fields.find((f) => (f.type === 'password') === password && (String(f.key).toLowerCase() === n || String(f.label || '').toLowerCase() === n))).find(Boolean);
-/** The login fields of a page. Names listed in the settings win; otherwise they are found by their key / label, then by being the only password field. */
-function loginFields(fields, cfg) {
-  const pw = fields.filter((f) => f.type === 'password');
-  const txt = fields.filter((f) => f.type === 'text' || f.type === undefined);
-  const hay = (f) => `${f.key} ${f.label || ''}`.toLowerCase();
-  const pick = (list, ...res) => { for (const re of res) { const hit = list.find((f) => re.test(hay(f))); if (hit) return hit; } return null; };
-  const password = findField(fields, cfg.login_pass_fields, true) || pick(pw, /ssh/, /login|logon/, /os |os_|admin|root|server/, /pass/) || (pw.length === 1 ? pw[0] : pw[0] || null);
-  const user = findField(fields, cfg.login_user_fields, false) || pick(txt, /ssh.*user|user.*ssh/, /login.*(user|name|id)|user.*(name|id)/, /user|username|login|account/, /admin|root/);
-  return { user, password };
-}
+const { loginFields } = require('../utils/loginFields');   // which fields of a page hold the login: shared with the agent deployments
 const LOOK = { hostname: /host.?name/i, os: /^os$|os.?type|operating.?system/i, ip: /^ip$|ip.?addr/i };
 /** The field for a role, else the field whose key or label looks right (pages often never set roles). */
 const roleField = (fields, role) => fields.find((f) => f.role === role) || fields.find((f) => f.type !== 'password' && f.type !== 'hostname_suggest' && !f.role && LOOK[role].test(`${f.key} ${f.label || ''}`)) || null;

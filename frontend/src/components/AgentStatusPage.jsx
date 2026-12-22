@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Input, Progress, Select, Table } from 'antd';
+import { Alert, App, Button, Empty, Input, Progress, Select, Table } from 'antd';
 import {
   CheckOutlined, DownOutlined, DownloadOutlined, EnvironmentOutlined, PlayCircleOutlined, RightOutlined, SearchOutlined, SettingOutlined,
 } from '@ant-design/icons';
@@ -55,7 +55,11 @@ export default function AgentStatusPage({ title, sub, base, csvName, states, cov
   }, [rows]);
 
   const total = rows.length; const present = countIn(rows, covered);
-  const match = (r) => (!state || r.agent_state === state) && (!q || [r.vm_name, r.hostname, r.ip_address].some((x) => String(x || '').toLowerCase().includes(q.toLowerCase())));
+  const needle = q.trim().toLowerCase();
+  const match = (r) => (!state || r.agent_state === state) && (!needle || [r.vm_name, r.hostname, r.ip_address].some((x) => String(x || '').toLowerCase().includes(needle)));
+  // While a search or a status is chosen only the locations that have a match are shown (and offered as tabs); with nothing chosen every location is.
+  const filtering = !!(needle || state);
+  const hasMatch = (g) => !filtering || g.all.some(match);
   const startJob = (items, verifyOnly) => setJob({ items, mode: verifyOnly ? 'verify' : 'install' });
 
   const exportCsv = () => downloadCsv(`${csvName}-${dayjs().format('YYYY-MM-DD')}.csv`, [
@@ -99,7 +103,7 @@ export default function AgentStatusPage({ title, sub, base, csvName, states, cov
 
       <div className="nx-bar">
         <div className="nx-tabs">
-          {[{ name: 'all', label: 'All locations', all: rows }, ...groups.map((g) => ({ ...g, label: g.name }))].map((g) => (
+          {[{ name: 'all', label: 'All locations', all: rows }, ...groups.filter(hasMatch).map((g) => ({ ...g, label: g.name }))].map((g) => (
             <button key={g.name} type="button" className={`nx-tab ${loc === g.name ? 'on' : ''}`} onClick={() => setLoc(g.name)}>
               {g.label}<span>{countIn(g.all, covered)}/{g.all.length}</span></button>))}
         </div>
@@ -109,7 +113,8 @@ export default function AgentStatusPage({ title, sub, base, csvName, states, cov
         </div>
       </div>
 
-      {groups.filter((g) => loc === 'all' || loc === g.name).map((g) => {
+      {filtering && !groups.some((g) => (loc === 'all' || loc === g.name) && hasMatch(g)) && <Empty style={{ margin: '32px 0' }} description="No assets match the filters" />}
+      {groups.filter((g) => (loc === 'all' || loc === g.name) && hasMatch(g)).map((g) => {
         const shown = g.all.filter(match); const miss = g.all.filter((r) => r.agent_state === 'not_installed');
         const failed = countIn(g.all, ['failed']); const unchecked = countIn(g.all, ['not_checked']); const inst = countIn(g.all, covered);
         const expanded = open[g.name] ?? true; const full = showAll[g.name]; const list = full ? shown : shown.slice(0, PREVIEW);
