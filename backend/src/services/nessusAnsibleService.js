@@ -3,7 +3,8 @@
 //   Windows: the setup file (.msi or .exe) uploaded in Install settings is copied to the box, installed, then linked.
 const path = require('path');
 const { bad } = require('../utils/httpError');
-const { runPlaybook, windowsDir, serverFile } = require('./ansibleRunner');
+const { windowsDir, serverFile } = require('./ansibleRunner');
+const { runOnAsset } = require('./windowsTransport');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/nessus_agent.yml');
 const CLOUD_HOST = 'sensor.cloud.tenable.com';
@@ -35,9 +36,9 @@ function deployVars(cfg, mode, win) {
   return { ...v, nessus_manager_host: own || CLOUD_HOST, nessus_manager_port: port, nessus_windows_setup_src: setup, nessus_windows_installer_args: args, nessus_windows_dest_dir: windowsDir(cfg.windows_dest_dir) };
 }
 
-/** `asset` = { host, os, username, password }. Resolves like runPlaybook. */
+/** `asset` = { host, os, username, password }. Resolves like runPlaybook; a Windows asset is reached over SSH or SMB, whichever answers. */
 const runAsset = (asset, cfg, mode) => {
-  try { return runPlaybook({ playbook: PLAYBOOK, marker: 'NESSUS_RESULT', asset, vars: deployVars(cfg, mode, asset.os === 'windows'), secrets: [cfg.linking_key] }); }
+  try { return runOnAsset({ playbook: PLAYBOOK, marker: 'NESSUS_RESULT', asset, vars: deployVars(cfg, mode, asset.os === 'windows'), secrets: [cfg.linking_key] }); }
   catch (e) { return Promise.resolve({ kind: 'failed', msg: e.message, log: '' }); }
 };
 

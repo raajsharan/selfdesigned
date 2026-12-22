@@ -15,3 +15,7 @@ frontend/dist/
 *.sql.gz
 backups/
 e2e/node_modules/
+
+# --- python byte-code caches left behind by the backend/scripts helpers
+__pycache__/
+*.pyc

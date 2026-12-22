@@ -1,18 +1,30 @@
 // ManageEngine agent: picks the setup files for an asset's location, validates them, then runs backend/ansible/me_agent.yml.
 const path = require('path');
 const { bad } = require('../utils/httpError');
-const { runPlaybook, windowsDir, linuxDir, serverFile } = require('./ansibleRunner');
+const { windowsDir, linuxDir, serverFile } = require('./ansibleRunner');
+const { runOnAsset } = require('./windowsTransport');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/me_agent.yml');
 const ARGS = /^[A-Za-z0-9 _./:=\\-]{0,100}$/;
 
-// What verification looks at, on each OS: the agent binary and the agent service.
+// What verification looks at, on each OS: the agent binary and the agent service. The Windows agent has shipped under two
+// names - the original build and the newer one register a different service and install to a different folder, and a host has
+// one or the other - so every candidate is sent to the playbook, which checks each and says which one it found, as its
+// position in these lists. The newer build's executable name is not fixed, so its path is a wildcard: PowerShell expands it
+// through Test-Path, and over SMB it is the search pattern the host itself matches names against.
+const ME_DIR = 'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent';
 const CHECK = {
-  linux: { binary: '/usr/local/manageengine/uems_agent/bin/dcservice', service: 'dcservice.service' },
-  windows: { binary: 'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent\\bin\\dcagentservice.exe', service: 'ManageEngine UEMS - Agent' },
+  linux: { binaries: ['/usr/local/manageengine/uems_agent/bin/dcservice'], services: ['dcservice.service'] },
+  windows: {
+    binaries: [`${ME_DIR}\\bin\\dcagentservice.exe`, `${ME_DIR}\\DeviceControl\\bin\\ues*.exe`],
+    services: ['ManageEngine UEMS - Agent', 'ManageEngine Unified Endpoint Security - Agent'],
+  },
 };
-const STATE_TEXT = { running: 'running', stopped: 'stopped', failed: 'failed', notfound: 'not found' };
-const stateText = (s) => STATE_TEXT[s] || s;
+/** The candidate the playbook found, by its position in the list it was given; the first when it named none (Linux has one of each). */
+const at = (list, idx) => list[Number(idx)] || list[0];
+// The two Windows paths name a state differently (PowerShell says "startpending", the SMB helper "start_pending"): read both alike.
+const STATE_TEXT = { running: 'running', stopped: 'stopped', failed: 'failed', notfound: 'not found', paused: 'paused', startpending: 'starting', stoppending: 'stopping', pausepending: 'pausing', continuepending: 'resuming' };
+const stateText = (s) => STATE_TEXT[String(s || '').replace(/_/g, '').toLowerCase()] || s;
 
 const norm = (s) => String(s || '').trim().toLowerCase();
 /** The setup files configured for a location: { linux_files: [paths on this server], windows_file: path } or null. */
@@ -34,7 +46,7 @@ function installBlock(cfg, t) {
 
 /** Validated playbook variables. `mode` is 'verify' or 'install'; verify needs none of the file settings. */
 function deployVars(cfg, mode, t) {
-  const check = { me_linux_binary: CHECK.linux.binary, me_linux_service: CHECK.linux.service, me_windows_binary: CHECK.windows.binary, me_windows_service: CHECK.windows.service };
+  const check = { me_linux_binary: CHECK.linux.binaries[0], me_linux_service: CHECK.linux.services[0], me_windows_binaries: CHECK.windows.binaries, me_windows_services: CHECK.windows.services };
   if (mode !== 'install') return { ...check, me_mode: 'verify' };
   const reason = installBlock(cfg, t); if (reason) throw bad(reason);
   const p = profileFor(cfg, t.location);
@@ -48,18 +60,19 @@ function deployVars(cfg, mode, t) {
 }
 
 /**
- * `t` = { host, os, username, location }. Resolves like runPlaybook, plus `detail` = { binary: { path, found }, service: { name, state } }.
+ * `t` = { host, os, username, location }. Resolves like runPlaybook, plus `detail` = { binary: { path, found }, service: { name, state } },
+ * the path and the name being whichever candidate the playbook found (binidx / svcidx in its result line), or the first when it found none.
  * An agent counts as present only when the binary exists AND the service is running; a binary with a service that is not running is a
  * failed check (the agent is there but not working), reported with the service state.
  */
 async function runAsset(t, password, cfg, mode) {
   let vars;
   try { vars = deployVars(cfg, mode, t); } catch (e) { return { kind: 'failed', msg: e.message, log: '' }; }
-  const r = await runPlaybook({ playbook: PLAYBOOK, marker: 'ME_RESULT', asset: { host: t.host, os: t.os, username: t.username, password }, vars });
+  const r = await runOnAsset({ playbook: PLAYBOOK, marker: 'ME_RESULT', asset: { host: t.host, os: t.os, username: t.username, password }, vars });
   if (!r.detail) return r;
   const c = CHECK[t.os];
-  const detail = { binary: { path: c.binary, found: r.detail.binary === 'found' }, service: { name: c.service, state: r.detail.service } };
-  if (r.kind === 'present' && r.detail.service !== 'running') return { ...r, kind: 'failed', msg: `The agent binary is there, but the service ${c.service} is ${stateText(r.detail.service)}.`, detail };
+  const detail = { binary: { path: at(c.binaries, r.detail.binidx), found: r.detail.binary === 'found' }, service: { name: at(c.services, r.detail.svcidx), state: r.detail.service } };
+  if (r.kind === 'present' && r.detail.service !== 'running') return { ...r, kind: 'failed', msg: `The agent binary is there, but the service ${detail.service.name} is ${stateText(r.detail.service)}.`, detail };
   return { ...r, detail };
 }
 
