@@ -856,3 +856,110 @@ test('the two Windows paths report a service in the same words, whichever of the
   assert.equal(stateText('notfound'), 'not found');
   assert.equal(stateText('something_new'), 'something_new', 'an unknown state is shown as it came');
 });
+
+// ---- the Linux install steps of the reference project -----------------------------------------------------------------------
+
+test('a Linux ManageEngine install refuses a host called localhost.localdomain and installs tar first, before the setup files are copied', () => {
+  const linux = playFor(ME, 'linux');
+  const all = tasks(linux);
+  const idx = (title) => all.findIndex((t) => nameOf(t) === title);
+  const nameRead = idx('Read the name the asset calls itself'), refuse = idx('Stop if the asset has no name of its own');
+  const tarLook = idx('Look for tar'), tarInstall = idx('Install tar when it is missing');
+  const folder = idx('Create the destination folder'), copy = idx('Copy the setup files from the shared path on the server');
+  for (const [label, i] of [['name read', nameRead], ['name guard', refuse], ['tar look', tarLook], ['tar install', tarInstall], ['folder', folder], ['copy', copy]]) assert.ok(i >= 0, `${label}: task missing`);
+  assert.ok(nameRead < refuse && refuse < tarLook && tarLook < tarInstall && tarInstall < folder && folder < copy, 'the checks must come before anything is written on the asset');
+  assert.match(all[nameRead], /hostname -f 2>\/dev\/null \|\| hostname/);
+  assert.match(all[nameRead], /failed_when: false/);
+  assert.match(all[refuse], /AGENT_ERROR: This asset still calls itself localhost\.localdomain/);
+  assert.match(all[refuse], /\| trim \| lower\) == 'localhost\.localdomain'/);
+  // The same sentence as the two Windows plays, so an unnamed host reads alike on every transport.
+  const sentence = (t) => (t.match(/msg: "(AGENT_ERROR: This asset still calls itself[^"]*)"/) || [])[1];
+  for (const [label, play] of WINDOWS_PLAYS.filter(([l]) => l.startsWith('me_agent'))) {
+    const g = tasks(play).find((t) => nameOf(t) === 'Stop if the asset has no name of its own');
+    assert.ok(g, label + ': guard missing');
+    assert.equal(sentence(g), sentence(all[refuse]), label);
+  }
+  // tar is best effort: failing to install it must not stop an install the installer may still manage.
+  assert.match(all[tarInstall], /ansible\.builtin\.package/);
+  assert.match(all[tarInstall], /failed_when: false/);
+  assert.match(all[tarInstall], /when: tar_before\.rc != 0/);
+});
+
+test('after a Linux ManageEngine install the service is read until it is active, and a Verify reads it once', () => {
+  const linux = playFor(ME, 'linux');
+  const read = tasks(linux).find((t) => nameOf(t) === 'Read the agent service');
+  assert.ok(read, 'the service read is gone');
+  assert.match(read, /retries: 6/);
+  assert.match(read, /delay: 5/);
+  // until is true at once for a Verify and for an asset that already had the agent, so only a fresh install waits.
+  assert.match(read, /until: me_mode != 'install' or bin_before\.stat\.exists or \(svc\.stdout \| default\(''\)\) is search\('ActiveState=active'\)/);
+  assert.match(read, /failed_when: false/, 'a service that never becomes active must be reported, not abort the play');
+});
+
+test('the Linux ManageEngine installer is run silently, and with -c so a session without a terminal does not abort it', () => {
+  const { linuxInstallArgs } = me;
+  assert.equal(linuxInstallArgs(''), '--silent -c');
+  assert.equal(linuxInstallArgs('   '), '--silent -c');
+  assert.equal(linuxInstallArgs('--silent'), '--silent -c');
+  assert.equal(linuxInstallArgs('-s -v'), '-s -v -c');
+  // -c is not added twice, and a word that merely ends in -c is not mistaken for it.
+  assert.equal(linuxInstallArgs('--silent -c'), '--silent -c');
+  assert.equal(linuxInstallArgs('-c --silent'), '-c --silent');
+  assert.equal(linuxInstallArgs('x-c'), 'x-c -c');
+  assert.equal(linuxInstallArgs('--cc'), '--cc -c');
+  // The playbook gets the arguments through the validated variable and puts them after the installer.
+  const linux = { os: 'linux', location: 'Burlington' };
+  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '' }, 'install', linux).me_linux_install_args, '--silent -c');
+  assert.equal(me.deployVars(meCfg, 'install', linux).me_linux_install_args, '-s -c', 'what Install settings hold is kept, with -c after it');
+  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '--silent' }, 'install', { os: 'linux', location: 'Burlington' }).me_linux_install_args, '--silent -c');
+  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '-c' }, 'install', { os: 'linux', location: 'Burlington' }).me_linux_install_args, '-c');
+  // What is saved is still checked first: an unsafe character never reaches the play, whatever is added to it.
+  assert.throws(() => me.deployVars({ ...meCfg, linux_install_args: '--silent; reboot' }, 'install', { os: 'linux', location: 'Burlington' }), /unsupported characters/);
+  assert.match(playFor(ME, 'linux'), /\{\{ me_linux_install_args \}\}/);
+  // A Verify and the Windows install do not carry it.
+  assert.equal('me_linux_install_args' in me.deployVars(meCfg, 'verify', { os: 'linux', location: 'Burlington' }), false);
+  assert.equal('me_linux_install_args' in me.deployVars(meCfg, 'install', { os: 'windows', location: 'Burlington' }), false);
+});
+
+test('a Linux Nessus install refuses CentOS before anything is downloaded', () => {
+  const all = tasks(playFor(NESSUS, 'linux'));
+  const guard = all.findIndex((t) => nameOf(t) === 'Stop when the asset runs CentOS');
+  const curl = all.findIndex((t) => nameOf(t) === 'Look for curl');
+  const run = all.findIndex((t) => nameOf(t) === "Run Tenable's install command");
+  assert.ok(guard >= 0 && curl > guard && run > curl, 'the CentOS guard must come before curl is looked for and before Tenable runs');
+  assert.match(all[guard], /AGENT_ERROR: CentOS is not a supported system for the Nessus Agent/);
+  assert.match(all[guard], /when: \(ansible_distribution \| default\(''\) \| lower\) == 'centos'/);
+  assert.match(playFor(NESSUS, 'linux'), /gather_facts: true/, 'the guard reads ansible_distribution, which needs the facts');
+});
+
+test('a Linux Nessus install that fails on curl error 60 refreshes the CA certificates and runs Tenable\'s command once more', () => {
+  const all = tasks(playFor(NESSUS, 'linux'));
+  const at = (title) => all.findIndex((t) => nameOf(t) === title);
+  const first = at("Run Tenable's install command"), refresh = at("Refresh the CA certificates when curl could not verify Tenable's certificate");
+  const again = at("Run Tenable's install command again"), stop = at("Stop when Tenable's command failed");
+  assert.ok(first >= 0 && refresh > first && again > refresh && stop > again, 'the order must be: run, refresh, run again, then decide');
+  // Only that one failure triggers it, and only after the first run really failed.
+  assert.match(all[refresh], /\(tenable\.rc \| default\(1\)\) != 0/);
+  assert.match(all[refresh], /unable to get local issuer certificate\|SSL certificate problem/);
+  assert.match(all[refresh], /ignorecase=true/);
+  for (const pm of ['dnf reinstall -y ca-certificates', 'yum reinstall -y ca-certificates', 'apt-get install --reinstall -y ca-certificates', 'update-ca-trust extract', 'update-ca-certificates']) assert.ok(all[refresh].includes(pm), pm);
+  assert.match(all[refresh], /failed_when: false/);
+  // The second run is the first one again, including how it keeps the key off the command line and out of the log.
+  const body = (t) => t.replace(/^\s*- name:.*$/m, '').replace(/register: \w+\n/, '').replace(/\n\s*when:.*$/m, '');
+  assert.equal(body(all[again]), body(all[first]), 'the second run must be identical to the first apart from its name, register and when');
+  assert.match(all[again], /no_log:\s*true/);
+  assert.match(all[again], /stdin: 'header = "X-Key: \{\{ nessus_linking_key \}\}"'/);
+  assert.match(all[again], /when: ca_refresh is defined and ca_refresh is not skipped/);
+  // The key is never an argument of either run.
+  for (const i of [first, again]) assert.equal(/--key|NESSUS_KEY|-H /.test(all[i]), false);
+  // The decision uses the second run when there was one.
+  assert.match(all[stop], /last: "\{\{ tenable_retry if \(tenable_retry is defined and tenable_retry is not skipped\) else tenable \}\}"/);
+  assert.match(all[stop], /when: \(last\.rc \| default\(1\)\) != 0/);
+});
+
+test('the README describes the Linux steps taken from the reference project', () => {
+  const readme = read(path.resolve(__dirname, '../../README.md'));
+  for (const phrase of ['localhost.localdomain', 'tar', '--silent', 'CentOS', 'ca-certificates']) assert.ok(readme.includes(phrase), 'README does not mention ' + phrase);
+  assert.match(readme, /Linux ManageEngine install/);
+  assert.match(readme, /Linux Nessus install/);
+});

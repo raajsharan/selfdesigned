@@ -30,6 +30,13 @@
     - name: Install the agent
       when: nessus_mode == 'install' and agent_before.rc != 0
       block:
+        # Tenable's cloud installer only finds out that CentOS is not a supported system after it has downloaded and run its whole
+        # script ("Unknown or unsupported OS", exit 1), so it is refused here, before anything is downloaded.
+        - name: Stop when the asset runs CentOS
+          ansible.builtin.fail:
+            msg: "AGENT_ERROR: CentOS is not a supported system for the Nessus Agent, so nothing was installed. Use a supported operating system (for example Rocky Linux or Red Hat), or install the agent by hand."
+          when: (ansible_distribution | default('') | lower) == 'centos'
+
         - name: Look for curl
           ansible.builtin.shell: command -v curl
           args:
@@ -85,11 +92,44 @@
           failed_when: false
           no_log: true
 
+        # curl's error 60 ("unable to get local issuer certificate") means a stale or missing CA bundle, which is common on minimal Red
+        # Hat family images. The bundle is refreshed and Tenable's command run once more, instead of showing the raw curl failure.
+        - name: Refresh the CA certificates when curl could not verify Tenable's certificate
+          ansible.builtin.shell: |
+            if command -v dnf >/dev/null 2>&1; then dnf reinstall -y ca-certificates; dnf update -y ca-certificates
+            elif command -v yum >/dev/null 2>&1; then yum reinstall -y ca-certificates; yum update -y ca-certificates
+            elif command -v apt-get >/dev/null 2>&1; then apt-get install --reinstall -y ca-certificates
+            fi
+            update-ca-trust extract 2>/dev/null || update-ca-certificates 2>/dev/null
+            true
+          args:
+            executable: /bin/sh
+          register: ca_refresh
+          changed_when: true
+          failed_when: false
+          when: (tenable.rc | default(1)) != 0 and (((tenable.msg | default('')) ~ ' ' ~ (tenable.stderr | default('')) ~ ' ' ~ (tenable.stdout | default(''))) is search('unable to get local issuer certificate|SSL certificate problem', ignorecase=true))
+
+        - name: Run Tenable's install command again
+          ansible.builtin.shell: |
+            set -o pipefail
+            curl -fsS -K - "https://sensor.cloud.tenable.com/install/agent?name=${HOSTNAME}&groups={{ nessus_groups_url }}" | bash
+          args:
+            executable: /bin/bash
+            stdin: 'header = "X-Key: {{ nessus_linking_key }}"'
+          register: tenable_retry
+          changed_when: true
+          failed_when: false
+          no_log: true
+          when: ca_refresh is defined and ca_refresh is not skipped
+
         # The end of the output is what says why it failed, so the message keeps the last 200 characters (the backend shows at most 300).
+        # When the command had to be run again, the second run is the one that counts.
         - name: Stop when Tenable's command failed
+          vars:
+            last: "{{ tenable_retry if (tenable_retry is defined and tenable_retry is not skipped) else tenable }}"
           ansible.builtin.fail:
-            msg: "AGENT_ERROR: Tenable's install command failed (exit code {{ tenable.rc | default('unknown') }}): {{ (((tenable.msg | default('')) ~ ' ' ~ (tenable.stderr | default('')) ~ ' ' ~ (tenable.stdout | default(''))) | trim)[-200:] }}"
-          when: (tenable.rc | default(1)) != 0
+            msg: "AGENT_ERROR: Tenable's install command failed (exit code {{ last.rc | default('unknown') }}): {{ (((last.msg | default('')) ~ ' ' ~ (last.stderr | default('')) ~ ' ' ~ (last.stdout | default(''))) | trim)[-200:] }}"
+          when: (last.rc | default(1)) != 0
 
     - name: Check the agent again
       ansible.builtin.command: "{{ nessus_cli }} -v"

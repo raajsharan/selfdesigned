@@ -6,6 +6,15 @@ const { runOnAsset } = require('./windowsTransport');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/me_agent.yml');
 const ARGS = /^[A-Za-z0-9 _./:=\\-]{0,100}$/;
+/**
+ * The arguments UEMS_LinuxAgent.bin is run with. --silent when Install settings have none (a bare run of the installer waits for
+ * answers nobody is there to give), and always -c: newer builds abort in a session without a terminal ("Non-interactive session
+ * detected. Use -c to skip the Device Control Consent prompt") and an Ansible run has none. A saved -c is not added twice.
+ */
+const linuxInstallArgs = (raw) => {
+  const args = String(raw || '').trim() || '--silent';
+  return /(^|\s)-c(\s|$)/.test(args) ? args : `${args} -c`;
+};
 
 // What verification looks at, on each OS: the agent binary and the agent service. The Windows agent has shipped under two
 // names - the original build and the newer one register a different service and install to a different folder, and a host has
@@ -56,7 +65,7 @@ function deployVars(cfg, mode, t) {
   }
   if (!ARGS.test(cfg.linux_install_args || '')) throw bad('Linux installer arguments contain unsupported characters');
   const files = p.linux_files.map((f) => serverFile(f, null, `A Linux setup file for ${t.location}`));
-  return { ...check, me_mode: 'install', me_linux_files: files, me_linux_dest_dir: linuxDir(cfg.linux_dest_dir), me_linux_install_args: cfg.linux_install_args || '' };
+  return { ...check, me_mode: 'install', me_linux_files: files, me_linux_dest_dir: linuxDir(cfg.linux_dest_dir), me_linux_install_args: linuxInstallArgs(cfg.linux_install_args) };
 }
 
 /**
@@ -76,4 +85,4 @@ async function runAsset(t, password, cfg, mode) {
   return { ...r, detail };
 }
 
-module.exports = { runAsset, installBlock, profileFor, stateText, deployVars };
+module.exports = { runAsset, installBlock, profileFor, stateText, deployVars, linuxInstallArgs };

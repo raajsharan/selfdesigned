@@ -16,7 +16,10 @@
 #            through Test-Path, which expands it; over SMB the helper hands the last part of the path to the host as the
 #            pattern to match names against, which is the same expansion done on the host itself.
 #
-# Linux needs two setup files (UEMS_LinuxAgent.bin + serverinfo.json); Windows one (<Location>_Agent.exe). Linux is reached
+# Linux needs two setup files (UEMS_LinuxAgent.bin + serverinfo.json); Windows one (<Location>_Agent.exe). Before a Linux install the
+# play refuses a host still called localhost.localdomain and installs tar when it is missing (the installer unpacks itself with it).
+# The installer runs as root with --silent when no arguments are set in Install settings, and always with -c: newer builds abort in a
+# session without a terminal ("Non-interactive session detected. Use -c to skip the Device Control Consent prompt"). Linux is reached
 # over SSH; Windows over SSH (OpenSSH Server) when it answers on port 22, otherwise over SMB (port 445). The last task prints
 #   ME_RESULT|<present|missing>||binary=<found|notfound>;binidx=<n>;service=<running|stopped|failed|notfound|...>;svcidx=<n>
 # where "present" means the binary was found. binidx / svcidx say WHICH candidate that was, as its position in the list the
@@ -36,6 +39,39 @@
     - name: Copy the setup files and install
       when: me_mode == 'install' and not bin_before.stat.exists
       block:
+        # The agent enrolls in ManageEngine under the machine's own name, so a host that was never renamed would be filed as
+        # localhost.localdomain and collide with every other unnamed host. -f first: an unnamed box answers "localhost" to a bare
+        # hostname but "localhost.localdomain" to the full name. The live name is what counts, not the one on the asset record.
+        - name: Read the name the asset calls itself
+          ansible.builtin.shell: hostname -f 2>/dev/null || hostname
+          args:
+            executable: /bin/sh
+          register: asset_name
+          changed_when: false
+          failed_when: false
+
+        - name: Stop if the asset has no name of its own
+          ansible.builtin.fail:
+            msg: "AGENT_ERROR: This asset still calls itself localhost.localdomain. The ManageEngine agent enrolls under the machine's own name, so it would collide with every other host that was never renamed. Give the machine a real host name, then install the agent again."
+          when: ((asset_name.stdout | default('')) | trim | lower) == 'localhost.localdomain'
+
+        # UEMS_LinuxAgent.bin unpacks itself with tar and fails deep in its own output ("tar: command not found") on minimal images
+        # that do not ship it. Best effort: when tar cannot be installed either, the installer still runs and reports its own error.
+        - name: Look for tar
+          ansible.builtin.shell: command -v tar
+          args:
+            executable: /bin/sh
+          register: tar_before
+          changed_when: false
+          failed_when: false
+
+        - name: Install tar when it is missing
+          ansible.builtin.package:
+            name: tar
+            state: present
+          failed_when: false
+          when: tar_before.rc != 0
+
         - name: Create the destination folder
           ansible.builtin.file:
             path: "{{ me_linux_dest_dir }}"
@@ -58,11 +94,16 @@
         path: "{{ me_linux_binary }}"
       register: bin_after
 
+    # An install starts the service itself, but a moment after the installer returns, so right after one it is read for up to half
+    # a minute until it is active. A Verify, and an asset that already had the agent, read it once.
     - name: Read the agent service
       ansible.builtin.command: "systemctl show {{ me_linux_service }} -p LoadState -p ActiveState"
       register: svc
       changed_when: false
       failed_when: false
+      retries: 6
+      delay: 5
+      until: me_mode != 'install' or bin_before.stat.exists or (svc.stdout | default('')) is search('ActiveState=active')
 
     - name: Report
       vars:
