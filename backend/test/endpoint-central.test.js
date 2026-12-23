@@ -26,6 +26,15 @@ const COMPUTERS = [
   { resource_id: 102, computer_name: 'DB-01', ip_address: '10.0.0.2', mac_address: '--', os_platform: 3, computer_live_status: 3, agent_install_status: 29, agent_version: '--', branch_office_name: 'HQ', agent_last_contact_time: '--' },
   { resource_id: 103, full_name: 'LAP-07', ip_address: '10.0.1.7', os_platform: 1, live_status: 2, installation_status: 21, branch_office_name: 'Remote', agent_last_contact_time: NOW - 9 * 86400000 },
 ];
+// computers EC keeps in its "Inactive State" (managed_status 68, the Staged Computers view), and a managed one (61) beside them
+const INACTIVE = [
+  { resource_id: 201, computer_name: 'INACT-01', ip_address: '10.2.0.1', mac_address: 'AA-BB-CC-00-02-01', os_platform: 1, os_name: 'Windows 10 Pro', live_status: 2, agent_install_status: 22, agent_version: '11.4.2528.01', branch_office_name: 'HQ', agent_last_contact_time: NOW - 5 * 86400000, managed_status: 68, domain_name: 'corp.local' },
+  { resource_id: 202, computer_name: 'INACT-02', ip_address: '10.2.0.2', os_platform: 3, live_status: 3, agent_install_status: 22, managed_status: 68 },
+  { resource_id: 203, computer_name: 'KEEP-03', ip_address: '10.2.0.3', os_platform: 1, live_status: 1, agent_install_status: 22, managed_status: 61 },
+  { resource_id: 204, computer_name: 'INACT-04', ip_address: '10.2.0.4', os_platform: 1, live_status: 3, agent_install_status: 22, managed_status: '68' },   // a status sent as text still counts
+  { resource_id: 205, computer_name: 'SDP-05', ip_address: '10.2.0.5', os_platform: 1, live_status: 1, agent_install_status: 22, managed_status: 65 },
+  { resource_id: 206, computer_name: 'OFF-06', ip_address: '10.2.0.6', os_platform: 3, live_status: 3, agent_install_status: 23, managed_status: 62 },
+];
 const GROUPS = () => ([
   { cg_id: 1, cg_name: 'Servers', cg_type: 'Static', cg_category: 'Computer', domain_name: 'corp.local', created_on: 1000, modified_on: 2000 },
   { cg_id: 2, cg_name: 'Laptops', cg_type: 'Static Unique', cg_category: 'Computer', domain_name: 'corp.local', created_on: 1000, modified_on: 2000 },
@@ -37,10 +46,10 @@ const MEMBERS = {
   Laptops: [{ resourceId: 103, name: 'LAP-07', domainName: 'corp.local', osPlatform: 1 }],
 };
 
-const fake = { groups: GROUPS(), apd: [], apdStatus: 200, limit: null, stamps: [], calls: {}, headers: {}, noGroups: false, approvalShape: null, stagedComputersStatus: 200, server: null, url: '' };
+const fake = { groups: GROUPS(), apd: [], apdStatus: 200, limit: null, stamps: [], calls: {}, headers: {}, noGroups: false, approvalShape: null, approvalRows: null, approvalCap: 0, stagedComputersStatus: 200, infoCap: 0, plainStatus: null, delay: 0, inactive: false, server: null, url: '' };
 const count = (k) => { fake.calls[k] = (fake.calls[k] || 0) + 1; };
 const resetCalls = () => { fake.calls = {}; fake.stamps = []; };
-const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
+const send = (res, status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(body === undefined ? '' : JSON.stringify(body)); };
 
 function overLimit() {
   if (!fake.limit) return false;
@@ -55,7 +64,11 @@ function startFake() {
     if (p.endsWith('/desktop/authentication')) return send(res, 200, {});
     if (p === '/api/1.4/som/computers') {
       count('computers'); fake.headers.computers = req.headers.authorization;
-      return send(res, 200, { message_response: { computers: u.searchParams.get('page') === '1' ? COMPUTERS : [], total: COMPUTERS.length } });
+      let list = fake.inactive ? [...COMPUTERS, ...INACTIVE] : COMPUTERS;
+      if (fake.odd) list = [...list, { resource_id: 301, computer_name: 'ODD-01', ip_address: '10.3.0.1', os_platform: 9, live_status: 1, agent_install_status: 99, managed_status: 70 }];   // codes we have no word for
+      if (fake.plainStatus !== null) list = list.map((c) => (c.managed_status === undefined ? { ...c, managed_status: fake.plainStatus } : c));   // a build that reports the status on every computer
+      const reply = () => send(res, 200, { message_response: { computers: u.searchParams.get('page') === '1' ? list : [], total: list.length } });
+      return fake.delay ? setTimeout(reply, fake.delay) : reply();
     }
     if (p === '/api/1.4/customgroup/getCGList') {
       if (overLimit()) return send(res, 429, { error: 'too many calls' });
@@ -79,6 +92,10 @@ function startFake() {
     if (p === '/dcapi/som/approval/computers-info') {
       if (overLimit()) return send(res, 429, { error: 'too many calls' });
       count('staged'); fake.headers.staged = req.headers.accept; fake.headers.stagedStatus = u.searchParams.get('approvalStatus');
+      if (fake.approvalRows) {   // rows of mixed status, one computer twice, and a total that is EC's own count
+        const cap = fake.approvalCap || 1e9; const pg = Number(u.searchParams.get('page'));   // a build that caps the page size sends short pages
+        return send(res, 200, { total: String(fake.approvalRows.total), page: String(pg), computerInfo: fake.approvalRows.rows.slice((pg - 1) * cap, pg * cap) });
+      }
       if (fake.approvalShape === 'docs') {   // the shape in EC's API reference: total, page, computerInfo[] with camelCase keys, "--" for a missing value
         return send(res, 200, { total: '1', page: u.searchParams.get('page'), computerInfo: u.searchParams.get('page') === '1' ? [{ approvalStatus: '3', resourceID: '7001', computerName: 'CAMEL-PC', computerFullName: 'CORP\\CAMEL-PC', fqdn: '--', ipAddress: '10.5.5.5', macAddress: 'AA:BB:CC:00:00:05', osName: 'Windows 11 Enterprise', domainName: 'corp.local', remoteOfficeName: 'HQ', dbAddedTime: String(NOW), dbUpdatedTime: String(NOW + 1000) }] : [] });
       }
@@ -88,11 +105,16 @@ function startFake() {
       if (overLimit()) return send(res, 429, { error: 'too many calls' });
       count('stagedComputers'); fake.headers.stagedComputers = req.headers.accept; fake.headers.stagedQuery = u.search;
       if (fake.stagedComputersStatus !== 200) return send(res, fake.stagedComputersStatus, { error_description: 'no such API' });
-      return send(res, 200, u.searchParams.get('page') === '1' ? [
-        { managedStatus: 62, computerId: '8001', computerName: 'STAGED-01', computerFullName: 'STAGED-01', ipAddress: '10.7.7.1', macAddress: 'AA:BB:CC:00:07:01', osName: 'Windows 10 Pro', osPlatform: 'Windows', liveStatus: 'down', lastContactTime: String(NOW - 3 * 86400000), domainName: 'corp.local', remoteOfficeName: 'HQ', agentVersion: '11.4.2528.01.W', installationStatus: 'Installed Successfully' },
-        { managedStatus: 62, computerId: '8002', computerName: 'STAGED-02', ipAddress: '--', macAddress: '--', osPlatform: '3', liveStatus: 'unknown', lastContactTime: 'Feb 8, 2023 02:51 PM', managedStatus2: null },
-        { managedStatus: 61, computerId: '8003', computerName: 'MANAGED-ONE', ipAddress: '10.7.7.3', liveStatus: 'up' },   // a build that ignores isManaged=false would send this too
-      ] : []);
+      const all = [
+        { managedStatus: 68, computerId: '8001', computerName: 'STAGED-01', computerFullName: 'STAGED-01', ipAddress: '10.7.7.1', macAddress: 'AA:BB:CC:00:07:01', osName: 'Windows 10 Pro', osPlatform: 'Windows', liveStatus: 'down', lastContactTime: String(NOW - 3 * 86400000), domainName: 'corp.local', remoteOfficeName: 'HQ', agentVersion: '11.4.2528.01.W', installationStatus: 'Installed Successfully', installationStatusCode: 22 },
+        { managedStatus: 68, computerId: '8002', computerName: 'STAGED-02', ipAddress: '--', macAddress: '--', osPlatform: '3', liveStatus: 'unknown', lastContactTime: 'Feb 8, 2023 02:51 PM' },
+        { managedStatus: 62, computerId: '8004', computerName: 'GONE-01', ipAddress: '10.7.7.4', liveStatus: 'unknown', installationStatus: 'Uninstalled Successfully' },   // not managed, but not staged either
+        { managedStatus: 61, computerId: '8003', computerName: 'MANAGED-ONE', ipAddress: '10.7.7.3', liveStatus: 'up' },
+      ];
+      if (fake.odd) all.push({ managedStatus: 68, computerId: '8005', computerName: 'STAGED-TEXTCODE', installationStatus: '21' }, { managedStatus: 68, computerId: '8006', computerName: 'STAGED-ODDCODE', installationStatusCode: 77 }, { managedStatus: 70, computerId: '8007', computerName: 'WEIRD-70' });
+      const order = ['MANAGED-ONE', 'GONE-01', 'STAGED-01', 'STAGED-02', 'STAGED-TEXTCODE', 'STAGED-ODDCODE', 'WEIRD-70']; all.sort((x, y) => order.indexOf(x.computerName) - order.indexOf(y.computerName));
+      const cap = fake.infoCap || 1e9; const pg = Number(u.searchParams.get('page'));
+      return send(res, 200, all.slice((pg - 1) * cap, pg * cap), { 'X-Total-Count': String(all.length) });
     }
     return send(res, 404, {});
   });
@@ -104,7 +126,7 @@ const S = {};
 const admin = async (sql) => { const c = new Client({ ...dbConn, database: 'postgres' }); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
 const call = async (method, url, { token, body } = {}) => {
   const r = await fetch(S.base + '/api' + url, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
-  const t = await r.text(); let json = null; try { json = JSON.parse(t); } catch { /* empty */ } return { status: r.status, json };
+  const t = await r.text(); let json = null; try { json = JSON.parse(t); } catch { /* empty */ } return { status: r.status, json, headers: r.headers };
 };
 const waitIdle = async () => { for (let i = 0; i < 200; i++) { if (!S.groups.progress().running) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('sync did not finish'); };
 
@@ -205,6 +227,7 @@ test('the staged call sends the vendor Accept header and the approval status', a
   resetCalls();
   const r = await call('GET', '/endpoint-central/staged?status=3', { token: S.manager });
   assert.equal(r.status, 200); assert.equal(fake.headers.staged, 'application/approvalComputersRes.v1+json'); assert.equal(fake.headers.stagedStatus, '3');
+  assert.equal(r.headers.get('x-ec-total'), null);                    // this answer carries no total: no header, so no warning in the tab
   assert.equal(r.json[0].name, 'NEW-PC'); assert.equal(r.json[0].mac_address, null); assert.equal(r.json[0].approval_status, 'Pending'); assert.equal(typeof r.json[0].in_inventory, 'boolean');
   await call('GET', '/endpoint-central/staged?status=3', { token: S.manager });
   assert.equal(fake.calls.staged, 1);                                 // the second request is served from the 60 s cache
@@ -219,23 +242,131 @@ test('the approval list reads the camelCase fields EC documents (total, computer
     const x = r.json[0];
     assert.equal(x.resource_id, 7001); assert.equal(x.name, 'CAMEL-PC'); assert.equal(x.ip_address, '10.5.5.5'); assert.equal(x.mac_address, 'AA:BB:CC:00:00:05');
     assert.equal(x.os, 'Windows 11 Enterprise'); assert.equal(x.domain, 'corp.local'); assert.equal(x.branch_office, 'HQ'); assert.equal(x.discovered_at, new Date(NOW).toISOString()); assert.equal(x.approval_status, 'Pending');
+    assert.equal(r.headers.get('x-ec-total'), '1');                      // EC's own count for the filter travels with the list
   } finally { fake.approvalShape = null; await call('GET', '/endpoint-central/staged?status=3&refresh=1', { token: S.manager }); }
 });
 
-test('Staged Computers: asks List Computers for the not-managed ones, maps them, drops a managed one, caches for 60 s', async () => {
+const approvalRow = (id, name, status, extra = {}) => ({ approvalStatus: status, resourceID: id === null ? undefined : String(id), computerName: name, ipAddress: '10.6.6.' + ((id || 0) % 200), macAddress: '--', ...extra });
+const resetApproval = async () => { fake.approvalRows = null; fake.approvalCap = 0; for (const st of [3, 2]) await call('GET', `/endpoint-central/staged?status=${st}&refresh=1`, { token: S.manager }); };
+
+test('the approval list keeps only what EC marks pending, shows a computer once, and reports EC\'s own total only when it is about this list', async () => {
+  fake.approvalRows = { total: 16, rows: [approvalRow(1, 'P-01', '3'), approvalRow(2, 'P-02', '3'), approvalRow(2, 'P-02', '3'), approvalRow(3, 'APPROVED-03', '1'), approvalRow(4, 'DENIED-04', '2'), { resourceID: '5', computerName: 'NO-STATUS-05' }] };
+  try {
+    const r = await call('GET', '/endpoint-central/staged?status=3&refresh=1', { token: S.manager });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.map((x) => x.name), ['P-01', 'P-02', 'NO-STATUS-05']);   // the approved and the denied one are not waiting; P-02 came twice
+    assert.equal(r.headers.get('x-ec-total'), null);                                  // rows of other statuses came too: EC ignored the filter, so its total says nothing about this list
+    const denied = await call('GET', '/endpoint-central/staged?status=2&refresh=1', { token: S.manager });
+    assert.deepEqual(denied.json.map((x) => x.name), ['DENIED-04', 'NO-STATUS-05']); assert.equal(denied.json[0].approval_status, 'Denied');
+    fake.approvalRows = { total: 2, rows: [approvalRow(1, 'P-01', '3'), approvalRow(2, 'P-02', '3')] };   // an answer that honoured the filter: its total is shown
+    const clean = await call('GET', '/endpoint-central/staged?status=3&refresh=1', { token: S.manager });
+    assert.deepEqual(clean.json.map((x) => x.name), ['P-01', 'P-02']); assert.equal(clean.headers.get('x-ec-total'), '2');
+  } finally { await resetApproval(); }
+});
+
+test('the approval list tells one computer from another by id, then MAC, then name, and never merges computers that have none of them', async () => {
+  fake.approvalRows = { total: 9, rows: [
+    approvalRow(null, 'NOID-A', '3', { macAddress: 'AA:00:00:00:00:01' }), approvalRow(null, 'NOID-A-AGAIN', '3', { macAddress: 'AA:00:00:00:00:01' }),   // no id, same MAC: one computer
+    approvalRow(null, 'NOID-B', '3'), approvalRow(null, 'NOID-B', '3'),                                                                              // no id, no MAC, same name: one computer
+    approvalRow(11, 'TWIN', '3'), approvalRow(12, 'TWIN', '3'),                                                                                      // same name, different ids: two computers
+    { approvalStatus: '3' }, { approvalStatus: '3' },                                                                                                // nothing to tell them apart: both stay
+  ] };
+  try {
+    const r = await call('GET', '/endpoint-central/staged?status=3&refresh=1', { token: S.manager });
+    assert.deepEqual(r.json.map((x) => x.name), ['NOID-A', 'NOID-B', 'TWIN', 'TWIN', null, null]);
+  } finally { await resetApproval(); }
+});
+
+test('the approval list pages on until EC\'s own total is reached, also when EC sends short pages', async () => {
+  fake.approvalCap = 2; fake.approvalRows = { total: 5, rows: [1, 2, 3, 4, 5].map((i) => approvalRow(i, 'P-0' + i, '3')) };
+  try {
+    resetCalls();
+    const r = await call('GET', '/endpoint-central/staged?status=3&refresh=1', { token: S.manager });
+    assert.deepEqual(r.json.map((x) => x.name), ['P-01', 'P-02', 'P-03', 'P-04', 'P-05']); assert.equal(fake.calls.staged, 3); assert.equal(r.headers.get('x-ec-total'), '5');
+  } finally { await resetApproval(); }
+});
+
+test('Staged Computers are the ones in EC\'s Inactive State (managed_status 68) of the computer list; the Managed tab leaves them out and keeps 62 and 65', async () => {
+  fake.inactive = true; resetCalls();
+  try {
+    const r = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
+    assert.equal(r.status, 200); assert.equal(r.json.source, 'computers'); assert.equal(r.json.note, null); assert.equal(fake.calls.stagedComputers || 0, 0);     // the plain list had them: List Computers is not asked
+    assert.deepEqual(r.json.rows.map((x) => x.name), ['INACT-01', 'INACT-02', 'INACT-04']);                                                                       // INACT-04's status came as the text "68"
+    const a = r.json.rows[0];
+    assert.equal(a.resource_id, 201); assert.equal(a.ip_address, '10.2.0.1'); assert.equal(a.mac_address, 'AA-BB-CC-00-02-01'); assert.equal(a.os, 'Windows 10 Pro'); assert.equal(a.domain, 'corp.local'); assert.equal(a.branch_office, 'HQ');
+    assert.equal(a.status, 'Down'); assert.equal(a.managed_status, 68); assert.equal(a.managed_text, 'Inactive'); assert.equal(a.install_text, 'Installed'); assert.equal(typeof a.in_inventory, 'boolean');
+    assert.equal(r.json.listed, 9);
+    assert.deepEqual(r.json.by_status, [{ code: 61, label: 'Managed', count: 1 }, { code: 62, label: 'Not managed', count: 1 }, { code: 65, label: 'Managed by SDP', count: 1 }, { code: 68, label: 'Inactive', count: 3 }, { code: null, label: 'Not reported', count: 3 }]);
+    const m = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });                                            // Managed Computers: everything but the inactive three
+    assert.deepEqual(m.json.rows.map((c) => c.name).sort(), ['DB-01', 'KEEP-03', 'LAP-07', 'OFF-06', 'SDP-05', 'WEB-01.corp.local']); assert.equal(m.json.summary.total, 6);
+  } finally { fake.inactive = false; await call('GET', '/endpoint-central?refresh=1', { token: S.manager }); await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager }); }
+});
+
+test('Staged Computers: with no status on the plain list, List Computers is asked; only status 68 is staged, the tally says what EC listed, and long lists are paged by X-Total-Count', async () => {
   resetCalls();
   const r = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
   assert.equal(r.status, 200); assert.equal(fake.headers.stagedComputers, 'application/somComputersInfo.v1+json');
-  assert.match(fake.headers.stagedQuery, /isManaged=false/); assert.match(fake.headers.stagedQuery, /size=500/);
-  assert.deepEqual(r.json.map((x) => x.name), ['STAGED-01', 'STAGED-02']);           // MANAGED-ONE (status 61) is not staged
-  const a = r.json[0];
+  assert.match(fake.headers.stagedQuery, /size=500/); assert.doesNotMatch(fake.headers.stagedQuery, /isManaged/);          // no filter: every computer, so the tally is the whole picture
+  assert.equal(r.json.source, 'computersInfo'); assert.equal(r.json.note, null); assert.deepEqual(r.json.rows.map((x) => x.name), ['STAGED-01', 'STAGED-02']);   // GONE-01 (62) and MANAGED-ONE (61) are not staged
+  assert.equal(r.json.listed, 4); assert.deepEqual(r.json.by_status, [{ code: 61, label: 'Managed', count: 1 }, { code: 62, label: 'Not managed', count: 1 }, { code: 68, label: 'Inactive', count: 2 }]);
+  const a = r.json.rows[0];
   assert.equal(a.resource_id, 8001); assert.equal(a.ip_address, '10.7.7.1'); assert.equal(a.mac_address, 'AA:BB:CC:00:07:01'); assert.equal(a.os, 'Windows 10 Pro'); assert.equal(a.domain, 'corp.local');
   assert.equal(a.status, 'Down'); assert.equal(a.live_status, 2); assert.equal(a.last_contact, new Date(NOW - 3 * 86400000).toISOString()); assert.equal(a.branch_office, 'HQ');
-  assert.equal(a.managed_status, 62); assert.equal(a.managed_text, 'Unmanaged'); assert.equal(a.agent_version, '11.4.2528.01.W'); assert.equal(a.install_text, 'Installed Successfully'); assert.equal(typeof a.in_inventory, 'boolean');
-  const b = r.json[1];                                                                // "--" is a missing value; a platform code names the OS; text times are read too
-  assert.equal(b.ip_address, null); assert.equal(b.mac_address, null); assert.equal(b.os, 'Linux'); assert.equal(b.status, 'Unknown'); assert.equal(b.last_contact, new Date('Feb 8, 2023 02:51 PM').toISOString());
+  assert.equal(a.managed_status, 68); assert.equal(a.managed_text, 'Inactive'); assert.equal(a.agent_version, '11.4.2528.01.W'); assert.equal(a.install_text, 'Installed'); assert.equal(typeof a.in_inventory, 'boolean');   // install code 22 reads as on the Managed tab
+  const b = r.json.rows[1];                                                                // "--" is a missing value; a platform code names the OS; text times are read too; no code: EC's own words
+  assert.equal(b.ip_address, null); assert.equal(b.mac_address, null); assert.equal(b.os, 'Linux'); assert.equal(b.status, 'Unknown'); assert.equal(b.last_contact, new Date('Feb 8, 2023 02:51 PM').toISOString()); assert.equal(b.install_text, null);
   await call('GET', '/endpoint-central/staged-computers', { token: S.manager });
-  assert.equal(fake.calls.stagedComputers, 1);                                        // the second request is served from the cache
+  assert.equal(fake.calls.stagedComputers, 1);                                              // the second request is served from the cache
+  fake.infoCap = 2; resetCalls();                                                           // EC sends two a page; the staged ones are on the second page
+  try {
+    const p = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
+    assert.deepEqual(p.json.rows.map((x) => x.name), ['STAGED-01', 'STAGED-02']); assert.equal(p.json.listed, 4); assert.equal(fake.calls.stagedComputers, 2);
+  } finally { fake.infoCap = 0; await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager }); }
+});
+
+test('Staged Computers: a plain list that reports statuses but none inactive stands when List Computers cannot be read, and the failure comes back as a note', async () => {
+  fake.plainStatus = 61; fake.stagedComputersStatus = 404;
+  try {
+    const r = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
+    assert.equal(r.status, 200); assert.deepEqual(r.json.rows, []); assert.equal(r.json.source, 'computers'); assert.equal(r.json.listed, 3);
+    assert.deepEqual(r.json.by_status, [{ code: 61, label: 'Managed', count: 3 }]); assert.match(r.json.note, /11\.4\.2528\.01/);
+  } finally { fake.plainStatus = null; fake.stagedComputersStatus = 200; await call('GET', '/endpoint-central?refresh=1', { token: S.manager }); await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager }); }
+});
+
+test('Staged Computers: a plain list that reports statuses but none inactive is checked against List Computers, which may hold them', async () => {
+  fake.plainStatus = 61;
+  try {
+    const r = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
+    assert.equal(r.status, 200); assert.equal(r.json.source, 'computersInfo'); assert.equal(r.json.note, null); assert.deepEqual(r.json.rows.map((x) => x.name), ['STAGED-01', 'STAGED-02']);
+  } finally { fake.plainStatus = null; await call('GET', '/endpoint-central?refresh=1', { token: S.manager }); await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager }); }
+});
+
+test('every status Endpoint Central sends as a code reads as a word, also a code we have no word for', async () => {
+  fake.odd = true; fake.plainStatus = 61;
+  try {
+    const m = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });
+    const odd = m.json.rows.find((c) => c.name === 'ODD-01');
+    assert.equal(odd.agent_install_text, 'Unknown (99)'); assert.equal(odd.os_platform, 'Unknown');                       // an unknown agent code and an unknown OS platform are words, not numbers
+    const s = await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager });
+    assert.equal(s.json.source, 'computersInfo');
+    const byName = Object.fromEntries(s.json.rows.map((r) => [r.name, r]));
+    assert.equal(byName['STAGED-TEXTCODE'].install_text, 'Yet to install');                                              // the code "21" sent as the text
+    assert.equal(byName['STAGED-ODDCODE'].install_text, 'Unknown (77)');                                                 // a code EC sent that we do not know
+    assert.equal(byName['STAGED-ODDCODE'].managed_text, 'Inactive');
+    assert.deepEqual(s.json.by_status.map((x) => x.label), ['Managed', 'Not managed', 'Inactive', 'Unknown status (70)']);   // no label is a bare number
+    for (const r of s.json.rows) for (const k of ['managed_text', 'install_text', 'os', 'status']) assert.ok(r[k] === null || !/^\d+$/.test(String(r[k])), `${r.name} ${k} is not a bare number`);
+  } finally { fake.odd = false; fake.plainStatus = null; await call('GET', '/endpoint-central?refresh=1', { token: S.manager }); await call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager }); }
+});
+
+test('a Refresh that forces the Managed and the Staged tab at once reads the computer list from EC once', async () => {
+  fake.delay = 300;
+  try {
+    resetCalls();
+    const [a, b] = await Promise.all([call('GET', '/endpoint-central?refresh=1', { token: S.manager }), call('GET', '/endpoint-central/staged-computers?refresh=1', { token: S.manager })]);
+    assert.equal(a.status, 200); assert.equal(b.status, 200); assert.equal(fake.calls.computers, 1);
+    await call('GET', '/endpoint-central?refresh=1', { token: S.manager });                  // a later forced read is a new read
+    assert.equal(fake.calls.computers, 2);
+  } finally { fake.delay = 0; }
 });
 
 test('Staged Computers: an Endpoint Central without the API says which build is needed; access follows the Endpoint Central page', async () => {
@@ -272,7 +403,7 @@ test('a second sync request while one runs is 409', async () => {
 
 test('computers carry their group names, filtering by group returns only members, and EC is asked once per 60 s', async () => {
   await freshGroups(); await sync(); resetCalls();
-  const all = await call('GET', '/endpoint-central', { token: S.manager });
+  const all = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });   // one forced read; the requests below are served from its cache
   assert.equal(all.status, 200); assert.equal(all.json.total, 3); assert.equal(all.json.groups_synced, true);
   const byName = Object.fromEntries(all.json.rows.map((c) => [c.name, c.groups.map((g) => g.name)]));
   assert.deepEqual(byName['WEB-01.corp.local'], ['Servers']);       // matched by resource id

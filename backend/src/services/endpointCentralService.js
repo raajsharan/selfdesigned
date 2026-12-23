@@ -83,7 +83,7 @@ async function request(path, { headers = {}, prefix, absolute = false, throttle 
     const why = r.json && (r.json.error_description || r.json.message || (r.json.message_response && r.json.message_response.error_description)) || String(r.text || '').replace(/\s+/g, ' ').slice(0, 160);
     throw Object.assign(bad(`Endpoint Central returned HTTP ${r.status}${why ? `: ${why}` : ''}`), { ecStatus: r.status });
   }
-  return { status: r.status, json: r.json };
+  return { status: r.status, json: r.json, headers: r.headers };
 }
 async function call(path) {
   const { json } = await request(path);
@@ -118,9 +118,9 @@ const text = (x) => (val(x) === null ? null : String(x));
 const LIVE = { 1: 'Live', 2: 'Down', 3: 'Unknown' };
 const INSTALL = { 21: 'Yet to install', 22: 'Installed', 23: 'Uninstalled', 24: 'Yet to uninstall', 29: 'Installation failed' };
 const OS_PLATFORM = { 0: 'Unknown', 1: 'Windows', 2: 'Mac', 3: 'Linux' };
-const platformName = (p) => (p === null ? null : OS_PLATFORM[p] || String(p));
+const platformName = (p) => (p === null ? null : OS_PLATFORM[p] || 'Unknown');
 
-const computersCache = { at: 0, promise: null };
+const computersCache = { at: 0, promise: null, inflight: false };
 function mapComputer(a) {
   const live = num(pick(a, ['live_status', 'computer_live_status']));
   const install = num(pick(a, ['agent_install_status', 'installation_status', 'agent_installation_status']));
@@ -132,16 +132,20 @@ function mapComputer(a) {
     agent_version: pick(a, ['agent_version']), branch_office: pick(a, ['branch_office_name', 'remote_office_name', 'branch_office']),
     domain: pick(a, ['domain_netbios_name', 'domain_name', 'domain']),
     live_status: live, status: LIVE[live] || 'Unknown',
-    agent_install_status: install, agent_install_text: install === null ? null : INSTALL[install] || String(install),
+    agent_install_status: install, agent_install_text: install === null ? null : INSTALL[install] || `Unknown (${install})`,
     last_contact: iso(pick(a, ['agent_last_contact_time', 'last_contact_time'])),
+    managed_status: num(pick(a, ['managed_status', 'managedStatus'])),
   };
 }
 /** Every computer EC manages. Cached for 60 s, and callers arriving meanwhile share the one request. */
 function listComputers({ force = false } = {}) {
-  if (!force && computersCache.promise && Date.now() - computersCache.at < 60000) return computersCache.promise;
+  const c = computersCache;
+  if (c.promise && (c.inflight || (!force && Date.now() - c.at < 60000))) return c.promise;   // a read already running is shared, forced or not
   const p = pagedList('/som/computers', 'computers').then((raw) => raw.map(mapComputer));
-  computersCache.at = Date.now(); computersCache.promise = p;
-  p.catch(() => { if (computersCache.promise === p) computersCache.promise = null; });
+  c.at = Date.now(); c.promise = p; c.inflight = true;
+  const settle = () => { if (c.promise === p) c.inflight = false; };
+  p.then(settle, settle);
+  p.catch(() => { if (c.promise === p) c.promise = null; });
   return p;
 }
 const listAgents = listComputers;
@@ -187,14 +191,24 @@ function listStaged(status, { force = false, throttle = require('./ecThrottle').
   const hit = stagedCache.get(status);
   if (!force && hit && Date.now() - hit.at < 60000) return hit.promise;
   const p = (async () => {
-    const out = [];
+    const out = []; let total = null; let lastFirst = null;
     for (let page = 1; page <= 40; page++) {
       const { json } = await request(`/dcapi/som/approval/computers-info?approvalStatus=${status}&page=${page}&limit=500`,
         { absolute: true, throttle, headers: { Accept: 'application/approvalComputersRes.v1+json' } });
       const items = firstArray(json); out.push(...items);
-      if (items.length < 500) break;
+      if (page === 1) total = num(deepFind(json, 'total'));       // the number EC itself counts for this filter
+      // Page on until EC's own total is reached (a build that caps the page size sends short pages); without a total a short page is the last one.
+      const first = items.length ? JSON.stringify(items[0]) : null;
+      if (!items.length || first === lastFirst || (total !== null ? out.length >= total : items.length < 500)) break;
+      lastFirst = first;
     }
-    return out.map((a) => mapStaged(a, status));
+    // A row that says it has another status is not for this list (a build that ignored the filter would send them all), and a computer shows once.
+    const status_of = (a) => num(pick(a, ['approvalStatus', 'approval_status']));
+    const ignored = out.some((a) => status_of(a) !== null && status_of(a) !== status);   // then EC's total counts those too and says nothing about this list
+    const seen = new Set();
+    const rows = out.filter((a) => status_of(a) === null || status_of(a) === status).map((a) => mapStaged(a, status))
+      .filter((r) => { const k = r.resource_id ?? r.mac_address ?? r.name; if (k === null) return true; if (seen.has(k)) return false; seen.add(k); return true; });
+    return { rows, total: ignored ? null : total };
   })();
   stagedCache.set(status, { at: Date.now(), promise: p });
   p.catch(() => { if (stagedCache.get(status)?.promise === p) stagedCache.delete(status); });
@@ -202,11 +216,21 @@ function listStaged(status, { force = false, throttle = require('./ecThrottle').
 }
 
 // ---- Staged Computers (Agent > Computers > Staged in Endpoint Central, build 11.4.2528.01 and later): computers that are eligible for management but not under
-// active management yet. EC lists them through List Computers (/dcapi/som/computersInfo) with isManaged=false.
-const MANAGED = { 61: 'Managed', 62: 'Unmanaged' };
+// active management yet. EC shows them with Management Status "Inactive"; in the computer list that is managed_status 68 ("Inactive State"; 61 is managed by Desktop
+// Central, 62 not managed, 65 managed by SDP), the same code in List Computers (/dcapi/som/computersInfo) as managedStatus.
+const STAGED_STATUS = 68;
+const MANAGEMENT = { 61: 'Managed', 62: 'Not managed', 65: 'Managed by SDP', 68: 'Inactive' };
+const managementText = (code) => (code === null ? null : MANAGEMENT[code] || `Unknown status (${code})`);   // a code is always shown as words
 const liveCode = (s) => { const t = String(val(s) ?? '').trim().toLowerCase(); return t === 'up' || t === 'live' || t === '1' ? 1 : t === 'down' || t === '2' ? 2 : 3; };
 /** computersInfo sends times as epoch milliseconds or as text such as "Feb 8, 2023 02:51 PM". */
 const isoLoose = (x) => { const v = val(x); if (v === null) return null; const n = Number(v); if (Number.isFinite(n)) return n > 0 ? new Date(n).toISOString() : null; const d = Date.parse(String(v)); return Number.isNaN(d) ? null : new Date(d).toISOString(); };
+/** One row of the Staged Computers view, from a computer of the computer list. */
+const stagedFromComputer = (c) => ({
+  resource_id: c.resource_id, name: c.name, ip_address: c.ip_address, mac_address: c.mac_address, domain: c.domain, os: c.os, agent_version: c.agent_version,
+  branch_office: c.branch_office, live_status: c.live_status, status: c.status, last_contact: c.last_contact, managed_status: c.managed_status,
+  managed_text: managementText(c.managed_status), install_text: c.agent_install_text,
+});
+/** One row of the Staged Computers view, from a List Computers (computersInfo) entry. */
 function mapStagedComputer(a) {
   const pf = pick(a, ['osPlatform']); const live = liveCode(a.liveStatus); const managed = num(pick(a, ['managedStatus']));
   return {
@@ -214,25 +238,56 @@ function mapStagedComputer(a) {
     ip_address: pick(a, ['ipAddress']), mac_address: pick(a, ['macAddress']), domain: pick(a, ['domainName']),
     os: pick(a, ['osName']) || (num(pf) !== null ? platformName(num(pf)) : text(pf)), agent_version: pick(a, ['agentVersion']),
     branch_office: pick(a, ['remoteOfficeName']), live_status: live, status: LIVE[live], last_contact: isoLoose(pick(a, ['lastContactTime'])),
-    managed_status: managed, managed_text: managed === null ? null : MANAGED[managed] || `Status ${managed}`, install_text: text(pick(a, ['installationStatus'])),
+    managed_status: managed, managed_text: managementText(managed), install_text: installText(num(pick(a, ['installationStatusCode'])), pick(a, ['installationStatus'])),
   };
 }
-/** Every computer EC lists as not under active management. Cached 60 s; a managed one (status 61) is dropped in case a build ignores isManaged=false. */
+/** The agent's install state in the words of the Managed tab (from the code), else as EC wrote it. */
+/** The agent's install state as words: the code when we know it, else EC's own text; a bare number sent as the text is a code too, and an unknown code still reads as words. */
+const installText = (code, raw) => {
+  if (code !== null && INSTALL[code]) return INSTALL[code];
+  const t = text(raw);
+  if (t !== null && /^\d+$/.test(t.trim())) return INSTALL[Number(t)] || `Unknown (${t.trim()})`;
+  return t !== null ? t : (code !== null ? `Unknown (${code})` : null);
+};
+const tally = (codes) => { const m = new Map(); for (const c of codes) m.set(c, (m.get(c) || 0) + 1); return [...m].map(([code, count]) => ({ code, label: code === null ? 'Not reported' : managementText(code), count })).sort((x, y) => (x.code ?? 1e9) - (y.code ?? 1e9)); };
+/** Every computer List Computers (/dcapi/som/computersInfo) returns, paged by the X-Total-Count header when there is one. */
+async function readComputersInfo(throttle) {
+  const items = []; let lastFirst = null;
+  for (let page = 1; page <= 40; page++) {
+    let res;
+    try { res = await request(`/dcapi/som/computersInfo?page=${page}&size=500`, { absolute: true, throttle, headers: { Accept: 'application/somComputersInfo.v1+json' } }); }
+    catch (e) {
+      if ([400, 404, 406].includes(e.ecStatus)) throw Object.assign(bad(`${e.message}. Staged computers need Endpoint Central build 11.4.2528.01 or later.`), { ecStatus: e.ecStatus });
+      throw e;
+    }
+    const got = firstArray(res.json); items.push(...got);
+    const total = Number(res.headers && res.headers['x-total-count']); const first = got.length ? JSON.stringify(got[0]) : null;
+    if (!got.length || first === lastFirst || (Number.isFinite(total) ? items.length >= total : got.length < 500)) break;
+    lastFirst = first;
+  }
+  return items;
+}
+/**
+ * The staged computers: those the computer list (the one the Managed tab reads) marks with status 68. When that list holds none, List Computers is asked too, in case a build keeps
+ * staged computers out of the plain list. If that second read fails while the plain list does carry statuses, "none staged" stands and the failure is returned as a note; a plain list
+ * with no status at all leaves nothing to fall back on, so the failure is raised. { rows, listed, by_status, source, note }: how many computers EC listed and under which status,
+ * so a count that differs from EC's own can be traced. Cached 60 s.
+ */
 function listStagedComputers({ force = false, throttle = require('./ecThrottle').groupThrottle } = {}) {
   if (!force && stagedComputersCache.promise && Date.now() - stagedComputersCache.at < 60000) return stagedComputersCache.promise;
   const p = (async () => {
-    const out = [];
-    for (let page = 1; page <= 40; page++) {
-      let json;
-      try { ({ json } = await request(`/dcapi/som/computersInfo?isManaged=false&page=${page}&size=500`, { absolute: true, throttle, headers: { Accept: 'application/somComputersInfo.v1+json' } })); }
-      catch (e) {
-        if ([400, 404, 406].includes(e.ecStatus)) throw Object.assign(bad(`${e.message}. Staged computers need Endpoint Central build 11.4.2528.01 or later.`), { ecStatus: e.ecStatus });
-        throw e;
-      }
-      const items = firstArray(json); out.push(...items);
-      if (items.length < 500) break;
+    const all = await listComputers({ force });
+    const byPlain = tally(all.map((c) => c.managed_status));
+    const rows = all.filter((c) => c.managed_status === STAGED_STATUS).map(stagedFromComputer);
+    if (rows.length) return { rows, listed: all.length, by_status: byPlain, source: 'computers', note: null };
+    let items;
+    try { items = await readComputersInfo(throttle); }
+    catch (e) {
+      if (all.some((c) => c.managed_status !== null)) return { rows: [], listed: all.length, by_status: byPlain, source: 'computers', note: `The computer list holds no inactive computer, and List Computers could not be read as a second source: ${e.message}` };
+      throw e;
     }
-    return out.map(mapStagedComputer).filter((r) => r.managed_status !== 61);
+    const mapped = items.map(mapStagedComputer);
+    return { rows: mapped.filter((r) => r.managed_status === STAGED_STATUS), listed: mapped.length, by_status: tally(mapped.map((r) => r.managed_status)), source: 'computersInfo', note: null };
   })();
   stagedComputersCache.at = Date.now(); stagedComputersCache.promise = p;
   p.catch(() => { if (stagedComputersCache.promise === p) stagedComputersCache.promise = null; });
@@ -335,4 +390,4 @@ async function submitOtp(userId, otp) {
   return { session_active: true };
 }
 
-module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listStagedComputers, listApdTasks, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };
+module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listStagedComputers, STAGED_STATUS, listApdTasks, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };

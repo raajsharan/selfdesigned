@@ -21,7 +21,8 @@ const lower = (v) => String(v || '').toLowerCase();
 
 /** Computers with live / agent status and their custom groups. Filtered and paged here so a large estate stays fast. */
 exports.computers = async (req, res) => {
-  const q = req.query; const all = await svc.listComputers({ force: q.refresh === '1' });
+  // Computers in EC's "Inactive State" (managed_status 68) are the Staged Computers tab, not Managed Computers.
+  const q = req.query; const all = (await svc.listComputers({ force: q.refresh === '1' })).filter((c) => c.managed_status !== svc.STAGED_STATUS);
   const [idx, apd] = await Promise.all([groups.membershipIndex(), svc.listApdTasks({ force: q.refresh === '1' })]);
   const apdIndex = apdUtil.indexTasks(apd.tasks);
   const withGroups = all.map((c) => {
@@ -61,14 +62,15 @@ exports.putAutoSync = async (req, res) => {
 exports.staged = async (req, res) => {
   const status = parseInt(req.query.status || '3', 10);
   if (![1, 2, 3].includes(status)) throw bad('status must be 1 (approved), 2 (denied) or 3 (pending)');
-  const rows = await svc.listStaged(status, { force: req.query.refresh === '1' }); const found = await inventoryMatcher();
+  const { rows, total } = await svc.listStaged(status, { force: req.query.refresh === '1' }); const found = await inventoryMatcher();
+  if (total !== null) res.set('X-EC-Total', String(total));   // what EC itself counts for this status, so a difference from the list can be seen
   res.json(rows.map((r) => ({ ...r, in_inventory: !!found(r) })));
 };
 
 /** Staged Computers: computers EC lists as eligible for management but not under active management yet, with whether we know them. */
 exports.stagedComputers = async (req, res) => {
-  const rows = await svc.listStagedComputers({ force: req.query.refresh === '1' }); const found = await inventoryMatcher();
-  res.json(rows.map((r) => ({ ...r, in_inventory: !!found(r) })));
+  const { rows, listed, by_status, source, note } = await svc.listStagedComputers({ force: req.query.refresh === '1' }); const found = await inventoryMatcher();
+  res.json({ rows: rows.map((r) => ({ ...r, in_inventory: !!found(r) })), listed, by_status, source, note });
 };
 
 exports.software = async (req, res) => res.json(await svc.listSoftware());
