@@ -36,7 +36,7 @@ function deployVars(cfg, mode, win) {
   return { ...v, nessus_manager_host: own || CLOUD_HOST, nessus_manager_port: port, nessus_windows_setup_src: setup, nessus_windows_installer_args: args, nessus_windows_dest_dir: windowsDir(cfg.windows_dest_dir) };
 }
 
-/** `asset` = { host, os, username, password }. Resolves like runPlaybook; a Windows asset is reached over SSH or SMB, whichever answers. */
+/** `asset` = { host, os, username, password }. Resolves like runPlaybook; a Windows asset is reached over WinRM, or over SSH when WinRM does not answer. */
 const runAsset = (asset, cfg, mode) => {
   try { return runOnAsset({ playbook: PLAYBOOK, marker: 'NESSUS_RESULT', asset, vars: deployVars(cfg, mode, asset.os === 'windows'), secrets: [cfg.linking_key] }); }
   catch (e) { return Promise.resolve({ kind: 'failed', msg: e.message, log: '' }); }

@@ -34,7 +34,7 @@
         # script ("Unknown or unsupported OS", exit 1), so it is refused here, before anything is downloaded.
         - name: Stop when the asset runs CentOS
           ansible.builtin.fail:
-            msg: "AGENT_ERROR: CentOS is not a supported system for the Nessus Agent, so nothing was installed. Use a supported operating system (for example Rocky Linux or Red Hat), or install the agent by hand."
+            msg: "AGENT_ERROR: Tenable's agent installer does not support CentOS, so nothing was installed. Use a supported operating system (for example Rocky Linux or Red Hat), or install the agent by hand."
           when: (ansible_distribution | default('') | lower) == 'centos'
 
         - name: Look for curl
@@ -109,6 +109,11 @@
           failed_when: false
           when: (tenable.rc | default(1)) != 0 and (((tenable.msg | default('')) ~ ' ' ~ (tenable.stderr | default('')) ~ ' ' ~ (tenable.stdout | default(''))) is search('unable to get local issuer certificate|SSL certificate problem', ignorecase=true))
 
+        - name: Say that the CA certificates were refreshed
+          ansible.builtin.debug:
+            msg: "AGENT_NOTE: curl could not verify Tenable's certificate, so the ca-certificates package on the asset was refreshed and Tenable's command was run again."
+          when: ca_refresh is defined and ca_refresh is not skipped
+
         - name: Run Tenable's install command again
           ansible.builtin.shell: |
             set -o pipefail
@@ -141,7 +146,9 @@
       ansible.builtin.debug:
         msg: "NESSUS_RESULT|{{ 'present' if agent_after.rc == 0 else 'missing' }}|{{ (agent_after.stdout | default('')) | regex_search('[0-9]+[.][0-9]+[.][0-9]+') | default('', true) }}"
 
-# Windows over SSH: the asset's own OpenSSH Server answers on port 22, so the win_* modules run on it through a PowerShell shell.
+# Windows, over WinRM (pywinrm, NTLM, port 5985: the way the reference project does it) or over the asset's own OpenSSH Server when
+# WinRM does not answer: the same win_* modules run either way, and the connection is set by the inventory the backend writes, not
+# here (backend/src/services/windowsTransport.js picks). The install runs elevated (become runas SYSTEM).
 - name: Nessus Agent on Windows
   hosts: windows
   gather_facts: false
@@ -160,6 +167,13 @@
 
     - name: Copy, install and link the agent
       when: nessus_mode == 'install' and not cli_before.stat.exists
+      # The install runs elevated, as the reference project does it: a plain remote logon by a non-built-in administrator gets a
+      # UAC-filtered token, and the setup then cannot write to Program Files or register its service. Becoming SYSTEM through runas gives a
+      # full-privilege token without the account's password again and without a UAC prompt (there is no desktop to show one on), so the
+      # installer's own command must not ask to be run as administrator.
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: SYSTEM
       block:
         - name: Create the destination folder
           ansible.windows.win_file:
@@ -289,353 +303,3 @@
         version: "{{ (ver_after.stdout | default('')) | regex_search('[0-9]+[.][0-9]+[.][0-9]+') | default('', true) }}"
       ansible.builtin.debug:
         msg: "NESSUS_RESULT|{{ 'present' if cli_after.stat.exists else 'missing' }}|{{ version }}"
-
-# Windows over SMB (TCP 445), for an asset whose OpenSSH Server does not answer on port 22. This play runs here on the Ansible
-# controller (connection: local); backend/scripts/win_deploy.py does the talking: it copies files through the C$ admin share and
-# runs commands elevated, as LocalSystem, through a temporary Windows service, the way PsExec does. Creating the folder, copying
-# the setup file, installing, linking and verifying are each still a task of this play, and Ansible still prints the result line.
-# The helper prints one JSON object and exits 0 even when the asset refused it, so a non-zero exit code means the helper itself
-# could not run on this server (no Python, impacket not installed): that is why every check reads rc before it reads the JSON.
-#
-# Step budget. Every network operation of a helper call (connect, negotiate, log in, one file or service operation) is bounded
-# by --timeout=20 below, so a host that stops answering fails the step it is in within about a minute, and that step's guard
-# stops the play with a sentence. The steps that can legitimately take long carry a limit of their own: the installer 300s, the
-# wait for the service to appear 12 x (5s delay + a call) = about a minute, linking 120s (a setup program only) and starting the
-# service 60s. A healthy run takes minutes, the installer being most of it. The backend stops the whole run at 20 minutes
-# (AGENT_RUN_TIMEOUT_MS) and says so in a sentence that names what may have been left on the asset; a run killed that way cannot
-# print the helper's clean-up report, which is why the limits above are kept well inside it.
-- name: Nessus Agent on Windows over SMB
-  hosts: windows_smb
-  gather_facts: false
-  connection: local
-  vars:
-    nessus_cli: 'C:\Program Files\Tenable\Nessus Agent\nessuscli.exe'
-    nessus_service: Tenable Nessus Agent
-    deploy:
-      - "{{ win_deploy_python }}"
-      - "{{ win_deploy_script }}"
-      - "--host={{ win_target_host }}"
-      - "--user={{ win_target_user }}"
-      - "--domain={{ win_target_domain }}"
-      - "--port={{ win_smb_port }}"
-      # How long one network operation may wait for the asset, in seconds. The helper's own default is 120, which would let
-      # a host that accepts the connection and then goes quiet hold every step for minutes.
-      - "--timeout=20"
-      # The password is read from a file only this server's service user can open: as an argument it would show in
-      # this server's process list for as long as the helper runs.
-      - "--password-file={{ win_password_file }}"
-    # Installing only: in verify mode the backend sends none of the nessus_windows_* settings, and nothing below reads
-    # these outside the install block.
-    setup_path: "{{ nessus_windows_dest_dir }}\\{{ nessus_windows_setup_src | basename }}"
-    # An .msi installs and links in one msiexec call, the linking key being one of the installer's properties; an .exe
-    # is its own installer and is linked afterwards with nessuscli.
-    is_msi: "{{ nessus_windows_setup_src is match('.*[.]msi$', ignorecase=true) }}"
-    install_cmd_msi: "msiexec.exe /i \"{{ setup_path }}\" NESSUS_GROUPS=\"{{ nessus_groups }}\" NESSUS_SERVER=\"{{ nessus_manager_host }}:{{ nessus_manager_port }}\" NESSUS_KEY=\"{{ nessus_linking_key }}\" /qn /norestart"
-    install_cmd_exe: "\"{{ setup_path }}\" {{ nessus_windows_installer_args }}"
-    # The group name is quoted because an agent group may contain spaces; Windows gives the program back one --groups=<name> argument.
-    link_cmd: "\"{{ nessus_cli }}\" agent link --key={{ nessus_linking_key }} --host={{ nessus_manager_host }} --port={{ nessus_manager_port }}{{ ' --groups=\"' ~ nessus_groups ~ '\"' if nessus_groups else '' }}"
-    service_cmd: "sc.exe config \"{{ nessus_service }}\" start= auto & sc.exe start \"{{ nessus_service }}\""
-    remove_cmd: "del /f /q \"{{ setup_path }}\""
-    version_cmd: "\"{{ nessus_cli }}\" -v"
-    # A command that carries the linking key is handed to the helper in a file, never in its arguments, which would show
-    # in this server's process list. It is written beside the password file, in the run's own folder (0600 in a 0700
-    # folder that the backend deletes when the run ends), and removed again as soon as the command has run.
-    cmd_file: "{{ win_password_file | dirname }}/agent_cmd"
-  tasks:
-    - name: Look for an installed agent
-      ansible.builtin.command:
-        argv: "{{ deploy + ['stat', '--path=' ~ nessus_cli] }}"
-      register: cli_before
-      changed_when: false
-      failed_when: false
-
-    # "or" short-circuits, so from_json is never handed stdout that the helper never printed. A message that starts
-    # "AGENT_ERROR:" is shown to the user as written, so what follows has to be a sentence they can act on.
-    - name: Stop if the asset could not be read
-      ansible.builtin.fail:
-        msg: "AGENT_ERROR: {{ (cli_before.stdout | from_json).error if cli_before.rc == 0 else ((cli_before.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-      when: cli_before.rc != 0 or not (cli_before.stdout | from_json).ok
-
-    - name: Copy, install and link the agent
-      when: nessus_mode == 'install' and not (cli_before.stdout | from_json).exists
-      block:
-        - name: Create the destination folder
-          ansible.builtin.command:
-            argv: "{{ deploy + ['mkdir', '--dir=' ~ nessus_windows_dest_dir] }}"
-          register: dest_dir
-          changed_when: dest_dir.rc == 0 and (dest_dir.stdout | from_json).ok and (dest_dir.stdout | from_json).created
-          failed_when: false
-
-        - name: Stop if the destination folder could not be created
-          vars:
-            why: "{{ (dest_dir.stdout | from_json).error if dest_dir.rc == 0 else ((dest_dir.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: {{ nessus_windows_dest_dir }} could not be created on the asset: {{ why }}"
-          when: dest_dir.rc != 0 or not (dest_dir.stdout | from_json).ok
-
-        # A folder created under C:\ inherits "Authenticated Users: Modify" from the drive root, and the installer is run from
-        # it as LocalSystem, so a standard user on the asset could swap the installer or plant a DLL beside it. A folder THIS
-        # run created is reset to administrators and SYSTEM only (by SID, so it works in any language). One that already
-        # existed is left as it was: it may hold other things, and securing it is the administrator's call - the README says so.
-        - name: Lock the new destination folder to administrators
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=icacls \"' ~ nessus_windows_dest_dir ~ '\" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F'] }}"
-          register: dest_locked
-          changed_when: true
-          failed_when: false
-          when: (dest_dir.stdout | from_json).created
-
-        - name: Say so if the new destination folder could not be locked down
-          ansible.builtin.debug:
-            msg: "AGENT_NOTE: The new folder {{ nessus_windows_dest_dir }} could not be restricted to administrators on the asset. Until it is, a standard user on that machine could replace the installer in it before it runs. Check the folder's permissions."
-          when: dest_locked is not skipped and (dest_locked.rc | default(1) != 0 or not (dest_locked.stdout | from_json).ok or (dest_locked.stdout | from_json).rc != 0)
-
-        - name: Copy the setup file from the Linux server
-          ansible.builtin.command:
-            argv: "{{ deploy + ['upload', '--dir=' ~ nessus_windows_dest_dir, '--src=' ~ nessus_windows_setup_src] }}"
-          register: copied
-          changed_when: copied.rc == 0 and (copied.stdout | from_json).ok
-          failed_when: false
-
-        - name: Stop if the setup file could not be copied
-          vars:
-            why: "{{ (copied.stdout | from_json).error if copied.rc == 0 else ((copied.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: {{ nessus_windows_setup_src | basename }} could not be copied to {{ nessus_windows_dest_dir }} on the asset: {{ why }}"
-          when: copied.rc != 0 or not (copied.stdout | from_json).ok
-
-        # The copy checks its own read-back size, so this is the second, independent answer to "is it really there?".
-        - name: Confirm the setup file arrived
-          ansible.builtin.command:
-            argv: "{{ deploy + ['stat', '--path=' ~ setup_path] }}"
-          register: setup_file
-          changed_when: false
-          failed_when: false
-
-        - name: Stop if the setup file is not on the asset
-          vars:
-            # The helper answers "ok" with "exists": false when the folder simply has no file by that name, and there
-            # is no "error" in that answer to quote, so the sentence says what was found instead.
-            why: "{{ ((setup_file.stdout | from_json).error | default('the folder has no file by that name', true)) if setup_file.rc == 0 else ((setup_file.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The setup file was not copied to {{ setup_path }} on the asset: {{ why }}"
-          when: setup_file.rc != 0 or not (setup_file.stdout | from_json).ok or not (setup_file.stdout | from_json).exists
-
-        - name: Install and link the agent from the Windows Installer package
-          when: is_msi | bool
-          block:
-            # One call installs the agent AND links it to the manager, so there is no separate link step, and the helper
-            # never has the linking key in its arguments. The key does travel in the command line of the batch file the
-            # helper writes into C:\Windows\Temp on the asset for this step: the batch deletes itself as its last line, and the
-            # helper blanks and deletes it again when the step ends. A run killed part-way can leave it behind (see the README).
-            - name: Write the install command where only this server can read it
-              ansible.builtin.copy:
-                content: "{{ install_cmd_msi }}"
-                dest: "{{ cmd_file }}"
-                mode: "0600"
-              no_log: true
-
-            - name: Install and link the agent
-              ansible.builtin.command:
-                argv: "{{ deploy + ['exec', '--chdir=' ~ nessus_windows_dest_dir, '--timeout=300', '--cmd-file=' ~ cmd_file] }}"
-              register: msi_install
-              changed_when: true
-              failed_when: false
-
-            - name: Remove the install command from this server
-              ansible.builtin.file:
-                path: "{{ cmd_file }}"
-                state: absent
-              # The run's own folder is deleted when the run ends, so a failure here leaks nothing; it must not stop the play
-              # before the guards below say why the install failed.
-              failed_when: false
-
-            - name: Stop if the installer could not be started
-              vars:
-                why: "{{ (msi_install.stdout | from_json).error if msi_install.rc == 0 else ((msi_install.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The Nessus Agent installer could not be started on the asset: {{ why }}"
-              when: msi_install.rc != 0 or not (msi_install.stdout | from_json).ok
-
-            # 1641 and 3010 are the installer saying "installed, a reboot is needed": both are successes. The exit code
-            # only: msiexec's output is not quoted here, because the command it ran carries the linking key.
-            - name: Stop if the installer failed
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The Nessus Agent installer failed on the asset (msiexec exit code {{ (msi_install.stdout | from_json).rc }}). Check the linking key and the agent groups in Install settings; Windows writes the reason to its own installer log on the asset."
-              when: (msi_install.stdout | from_json).rc not in [0, 1641, 3010]
-
-        - name: Install the agent from the setup program
-          when: not (is_msi | bool)
-          block:
-            # No secret in this command, so it goes to the helper as an argument and its output can be quoted.
-            - name: Install the agent
-              ansible.builtin.command:
-                argv: "{{ deploy + ['exec', '--chdir=' ~ nessus_windows_dest_dir, '--timeout=300', '--cmd=' ~ install_cmd_exe] }}"
-              register: exe_install
-              changed_when: true
-              failed_when: false
-
-            - name: Stop if the installer could not be started
-              vars:
-                why: "{{ (exe_install.stdout | from_json).error if exe_install.rc == 0 else ((exe_install.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The Nessus Agent installer could not be started on the asset: {{ why }}"
-              when: exe_install.rc != 0 or not (exe_install.stdout | from_json).ok
-
-            - name: Stop if the installer failed
-              vars:
-                out: "{{ ((exe_install.stdout | from_json).output | default('', true)) | trim }}"
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The Nessus Agent installer failed on the asset (exit code {{ (exe_install.stdout | from_json).rc }}): {{ out[-200:] | default('it printed nothing', true) }}"
-              when: (exe_install.stdout | from_json).rc not in [0, 1641, 3010]
-
-        # The exit code alone does not prove the install worked: a command that only starts the installer exits 0
-        # whatever the installer itself returned. The agent's own service appearing does prove it (12 x 5s, as over SSH).
-        - name: Wait for the agent service to appear
-          ansible.builtin.command:
-            argv: "{{ deploy + ['service', '--name=' ~ nessus_service] }}"
-          register: svc_wait
-          changed_when: false
-          failed_when: false
-          until: svc_wait.rc == 0 and (svc_wait.stdout | from_json).ok and (svc_wait.stdout | from_json).state != 'notfound'
-          retries: 12
-          delay: 5
-          # Running out of retries is reported by the next task instead, as a sentence the user can act on.
-          ignore_errors: true
-
-        - name: Stop if the agent service did not appear
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The Nessus Agent installer finished, but the service {{ nessus_service }} did not appear on the asset within a minute. The install may have rolled back; the installer's own log on the asset says why."
-          when: svc_wait.rc != 0 or not (svc_wait.stdout | from_json).ok or (svc_wait.stdout | from_json).state == 'notfound'
-
-        - name: Link the agent installed from the setup program
-          when: not (is_msi | bool)
-          block:
-            - name: Write the link command where only this server can read it
-              ansible.builtin.copy:
-                content: "{{ link_cmd }}"
-                dest: "{{ cmd_file }}"
-                mode: "0600"
-              no_log: true
-
-            - name: Link the agent
-              ansible.builtin.command:
-                argv: "{{ deploy + ['exec', '--timeout=120', '--cmd-file=' ~ cmd_file] }}"
-              register: linked
-              changed_when: true
-              failed_when: false
-
-            - name: Remove the link command from this server
-              ansible.builtin.file:
-                path: "{{ cmd_file }}"
-                state: absent
-              failed_when: false
-
-            - name: Stop if the link command could not be run
-              vars:
-                why: "{{ (linked.stdout | from_json).error if linked.rc == 0 else ((linked.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The agent was installed but the link command could not be run on the asset: {{ why }}"
-              when: linked.rc != 0 or not (linked.stdout | from_json).ok
-
-            # nessuscli's own output is not quoted here: it echoes back what it was asked to do, linking key and all.
-            - name: Stop if the agent could not be linked
-              ansible.builtin.fail:
-                msg: "AGENT_ERROR: The agent was installed but could not be linked (nessuscli exit code {{ (linked.stdout | from_json).rc }}). Check the linking key and the agent groups in Install settings, and that the asset can reach {{ nessus_manager_host }} on port {{ nessus_manager_port }}."
-              when: (linked.stdout | from_json).rc != 0
-
-        - name: Set the agent service to start automatically and start it
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=60', '--cmd=' ~ service_cmd] }}"
-          register: started
-          changed_when: true
-          failed_when: false
-
-        - name: Stop if the agent service could not be started
-          vars:
-            why: "{{ (started.stdout | from_json).error if started.rc == 0 else ((started.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The {{ nessus_service }} service could not be started on the asset: {{ why }}"
-          when: started.rc != 0 or not (started.stdout | from_json).ok
-
-        # sc.exe gives back the Windows error code, and 1056 is "the service is already running": the installer starts it itself.
-        - name: Stop if the agent service refused to start
-          vars:
-            out: "{{ ((started.stdout | from_json).output | default('', true)) | trim }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The {{ nessus_service }} service did not start on the asset: {{ out[-200:] | default('sc.exe printed nothing', true) }}"
-          when: (started.stdout | from_json).rc not in [0, 1056]
-
-        # Only reached when every step above worked: a failed install deliberately leaves the setup file behind to look
-        # at. Only the file this run copied in is removed - the folder is the one set in Install settings and may well
-        # hold other things, so it is left alone.
-        - name: Remove the setup file from the asset
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=' ~ remove_cmd] }}"
-          register: cleaned
-          changed_when: true
-          failed_when: false
-
-        # A setup file left behind must not fail an install that worked, so this says so instead of stopping.
-        - name: Say so if the setup file could not be removed
-          ansible.builtin.debug:
-            msg: "The agent is installed, but {{ setup_path }} may still be on the asset: the command that deletes it did not report success. Remove it there when convenient."
-          when: cleaned.rc | default(1) != 0 or not (cleaned.stdout | from_json).ok or (cleaned.stdout | from_json).rc != 0
-
-      always:
-        # What a step had to leave on the asset - a temporary Windows service, a temp file it could not remove - is named in
-        # the helper's "cleanup" field, on a failed step as well as a good one. It is printed here, in an always section, so
-        # it is said whether the run went on or stopped. A step that never ran is not registered, hence default({}).
-        - name: Say what could not be cleaned up on the asset
-          vars:
-            left: "{{ [dest_locked | default({}), msi_install | default({}), exe_install | default({}), linked | default({}), started | default({}), cleaned | default({})] | selectattr('stdout', 'defined') | selectattr('rc', 'equalto', 0) | map(attribute='stdout') | map('from_json') | selectattr('cleanup', 'defined') | rejectattr('cleanup', 'equalto', 'ok') | map(attribute='cleanup') | list }}"
-          ansible.builtin.debug:
-            msg: "AGENT_CLEANUP: {{ left | join(' ') }}"
-          when: left | length > 0
-
-    - name: Check the agent again
-      ansible.builtin.command:
-        argv: "{{ deploy + ['stat', '--path=' ~ nessus_cli] }}"
-      register: cli_after
-      changed_when: false
-      failed_when: false
-
-    - name: Stop if the asset could not be read after the install
-      vars:
-        why: "{{ (cli_after.stdout | from_json).error if cli_after.rc == 0 else ((cli_after.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-      ansible.builtin.fail:
-        msg: "AGENT_ERROR: {{ why }}"
-      when: cli_after.rc != 0 or not (cli_after.stdout | from_json).ok
-
-    # The version is read by running nessuscli as LocalSystem through the same temporary Windows service the install uses (a
-    # PsExec-style execution, which endpoint security tools may flag as a new service on every asset). A Verify is a read and
-    # must not do that, so only an install reads it, and only for an asset that has the agent. A Verify reports the agent as
-    # present with no version.
-    - name: Read the agent version
-      ansible.builtin.command:
-        argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=' ~ version_cmd] }}"
-      register: ver_after
-      changed_when: false
-      failed_when: false
-      when: nessus_mode == 'install' and (cli_after.stdout | from_json).exists
-
-    # The helper reports what it could not remove after this run too; the install block's own report is already over.
-    - name: Say what could not be cleaned up after reading the version
-      vars:
-        left: "{{ (ver_after.stdout | from_json).cleanup | default('ok') }}"
-      ansible.builtin.debug:
-        msg: "AGENT_CLEANUP: {{ left }}"
-      when:
-        - (ver_after.rc | default(1)) == 0
-        - (ver_after.stdout | from_json).cleanup is defined
-        - (ver_after.stdout | from_json).cleanup != 'ok'
-
-    # nessuscli.exe being there is the answer to "is the agent installed?"; the version is extra, and an empty one is
-    # reported as such rather than as a missing agent.
-    - name: Report
-      vars:
-        # ver_after is skipped when nessuscli.exe is not there, so it may carry no rc at all.
-        ver_out: "{{ (ver_after.stdout | from_json).output | default('', true) if (ver_after.rc | default(1)) == 0 else '' }}"
-        version: "{{ ver_out | regex_search('[0-9]+[.][0-9]+[.][0-9]+') | default('', true) }}"
-      ansible.builtin.debug:
-        msg: "NESSUS_RESULT|{{ 'present' if (cli_after.stdout | from_json).exists else 'missing' }}|{{ version }}"

@@ -12,15 +12,16 @@
 #            and each one is checked:
 #              me_windows_services  "ManageEngine UEMS - Agent", "ManageEngine Unified Endpoint Security - Agent"
 #              me_windows_binaries  ...\UEMS_Agent\bin\dcagentservice.exe, ...\UEMS_Agent\DeviceControl\bin\ues*.exe
-#            The second path carries a wildcard, because the newer build's executable name is not fixed. Over SSH it goes
-#            through Test-Path, which expands it; over SMB the helper hands the last part of the path to the host as the
-#            pattern to match names against, which is the same expansion done on the host itself.
+#            The second path carries a wildcard, because the newer build's executable name is not fixed, so it goes through
+#            Test-Path, which expands it.
 #
 # Linux needs two setup files (UEMS_LinuxAgent.bin + serverinfo.json); Windows one (<Location>_Agent.exe). Before a Linux install the
 # play refuses a host still called localhost.localdomain and installs tar when it is missing (the installer unpacks itself with it).
 # The installer runs as root with --silent when no arguments are set in Install settings, and always with -c: newer builds abort in a
 # session without a terminal ("Non-interactive session detected. Use -c to skip the Device Control Consent prompt"). Linux is reached
-# over SSH; Windows over SSH (OpenSSH Server) when it answers on port 22, otherwise over SMB (port 445). The last task prints
+# over SSH. Windows is reached the way the reference project does it: over WinRM (pywinrm, NTLM, port 5985), or over the asset's own
+# OpenSSH Server when WinRM does not answer; backend/src/services/windowsTransport.js picks. The Windows install runs elevated (become
+# runas SYSTEM), and the installer step is bounded (async 600). The last task prints
 #   ME_RESULT|<present|missing>||binary=<found|notfound>;binidx=<n>;service=<running|stopped|failed|notfound|...>;svcidx=<n>
 # where "present" means the binary was found. binidx / svcidx say WHICH candidate that was, as its position in the list the
 # backend sent: the detail field allows no backslashes and no colons, so a path or a quoted service name cannot travel in it.
@@ -66,9 +67,18 @@
           failed_when: false
 
         - name: Install tar when it is missing
-          ansible.builtin.package:
-            name: tar
-            state: present
+          ansible.builtin.shell: |
+            if command -v apt-get >/dev/null 2>&1; then apt-get install -y tar
+            elif command -v dnf >/dev/null 2>&1; then dnf install -y tar
+            elif command -v yum >/dev/null 2>&1; then yum install -y tar
+            elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install tar
+            elif command -v apk >/dev/null 2>&1; then apk add tar
+            else echo NO_SUPPORTED_PACKAGE_MANAGER_FOUND; exit 1
+            fi
+          args:
+            executable: /bin/sh
+          register: tar_install
+          changed_when: (tar_install.rc | default(1)) == 0
           failed_when: false
           when: tar_before.rc != 0
 
@@ -87,7 +97,20 @@
           ansible.builtin.command:
             cmd: "{{ me_linux_dest_dir }}/{{ me_linux_files | select('match', '.*[.]bin$', ignorecase=true) | first | basename }} {{ me_linux_install_args }}"
             chdir: "{{ me_linux_dest_dir }}"
-          changed_when: true
+          register: installed
+          # Bounded: an installer that hangs fails this task after 10 minutes instead of holding the run.
+          async: 600
+          poll: 10
+          changed_when: (installed.rc | default(1)) == 0
+          failed_when: false
+
+        # The end of the installer's own output is what says why it stopped (the backend shows 300 characters).
+        - name: Stop if the installer failed
+          vars:
+            out: "{{ ((installed.msg | default('')) ~ ' ' ~ (installed.stdout | default('')) ~ ' ' ~ (installed.stderr | default(''))) | trim }}"
+          ansible.builtin.fail:
+            msg: "AGENT_ERROR: The ManageEngine installer failed on the asset (exit code {{ installed.rc | default('unknown') }}): {{ out[-200:] | default('it printed nothing', true) }}"
+          when: (installed.rc | default(1)) != 0
 
     - name: Look for the agent binary again
       ansible.builtin.stat:
@@ -104,6 +127,8 @@
       retries: 6
       delay: 5
       until: me_mode != 'install' or bin_before.stat.exists or (svc.stdout | default('')) is search('ActiveState=active')
+      # Running out of retries marks a task failed whatever failed_when says; the Report below says what state the service is in.
+      ignore_errors: true
 
     - name: Report
       vars:
@@ -113,7 +138,8 @@
       ansible.builtin.debug:
         msg: "ME_RESULT|{{ 'present' if bin_after.stat.exists else 'missing' }}||binary={{ 'found' if bin_after.stat.exists else 'notfound' }};service={{ svc_state }}"
 
-# Windows over SSH: the asset's own OpenSSH Server answers on port 22, so the win_* modules run on it through a PowerShell shell.
+# Windows, over WinRM (the default) or over the asset's own OpenSSH Server: the same win_* modules run either way. The connection is
+# set by the inventory the backend writes, not here.
 - name: ManageEngine agent on Windows
   hosts: windows
   gather_facts: false
@@ -133,6 +159,13 @@
 
     - name: Copy the setup file and install
       when: me_mode == 'install' and not (bin_before_found | bool)
+      # The install runs elevated, as the reference project does it: a plain remote logon by a non-built-in administrator gets a
+      # UAC-filtered token, and the setup then cannot write to Program Files or register its service. Becoming SYSTEM through runas gives a
+      # full-privilege token without the account's password again and without a UAC prompt (there is no desktop to show one on), so the
+      # installer's own command must not ask to be run as administrator.
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: SYSTEM
       block:
         - name: Read the name the asset calls itself
           ansible.windows.win_shell: hostname
@@ -173,6 +206,9 @@
             cmd: "\"{{ setup_path }}\" {{ me_windows_install_args }}"
             chdir: "{{ me_windows_dest_dir }}"
           register: installed
+          # Bounded: an installer that hangs (waiting on a prompt) fails this task after 10 minutes instead of holding the run.
+          async: 600
+          poll: 10
           # 1641 and 3010 are the installer saying "installed, a reboot is needed": both are successes, not failures.
           changed_when: (installed.rc | default(1)) in [0, 1641, 3010]
           failed_when: false
@@ -246,323 +282,6 @@
       vars:
         bin_states: "{{ bin_after.results | map(attribute='stdout') | map('trim') | map('bool') | list }}"
         svc_states: "{{ svc.results | map(attribute='stdout') | map('trim') | map('lower') | map('default', 'notfound', true) | list }}"
-        bin_found: "{{ true in bin_states }}"
-        bin_idx: "{{ bin_states.index(true) if true in bin_states else 0 }}"
-        svc_live: "{{ svc_states | reject('in', ['', 'notfound']) | list }}"
-        svc_idx: "{{ svc_states.index('running') if 'running' in svc_states else (svc_states.index(svc_live | first) if svc_live else 0) }}"
-        svc_state: "{{ svc_states[svc_idx | int] if svc_states else 'notfound' }}"
-      ansible.builtin.debug:
-        msg: "ME_RESULT|{{ 'present' if bin_found | bool else 'missing' }}||binary={{ 'found' if bin_found | bool else 'notfound' }};binidx={{ bin_idx }};service={{ svc_state }};svcidx={{ svc_idx }}"
-
-# Windows over SMB (TCP 445), for an asset whose OpenSSH Server does not answer on port 22. This play runs here on the Ansible
-# controller (connection: local); backend/scripts/win_deploy.py does the talking: it copies files through the C$ admin share and
-# runs commands elevated, as LocalSystem, through a temporary Windows service, the way PsExec does. Creating the folder, copying
-# the setup file, installing and verifying are each still a task of this play, and Ansible still prints the result line below.
-# The helper prints one JSON object and exits 0 even when the asset refused it, so a non-zero exit code means the helper itself
-# could not run on this server (no Python, impacket not installed): that is why every check reads rc before it reads the JSON.
-#
-# Step budget. Every network operation of a helper call (connect, negotiate, log in, one file or service operation) is bounded
-# by --timeout=20 below, so a host that stops answering fails the step it is in within about a minute, and that step's guard
-# stops the play with a sentence. The steps that can legitimately take long carry a limit of their own: the installer 420s, the
-# wait for the service to appear 12 x (5s delay + a call) = about a minute, starting the service 60s and waiting for it to reach
-# Running 6 x (5s + a call). A healthy run takes minutes, the installer being most of it. The backend stops the whole run at 20
-# minutes (AGENT_RUN_TIMEOUT_MS) and says so in a sentence that names what may have been left on the asset; a run killed that
-# way cannot print the helper's clean-up report, which is why the limits above are kept well inside it.
-- name: ManageEngine agent on Windows over SMB
-  hosts: windows_smb
-  gather_facts: false
-  connection: local
-  vars:
-    deploy:
-      - "{{ win_deploy_python }}"
-      - "{{ win_deploy_script }}"
-      - "--host={{ win_target_host }}"
-      - "--user={{ win_target_user }}"
-      - "--domain={{ win_target_domain }}"
-      - "--port={{ win_smb_port }}"
-      # How long one network operation may wait for the asset, in seconds. The helper's own default is 120, which would let
-      # a host that accepts the connection and then goes quiet hold every step for minutes.
-      - "--timeout=20"
-      # The password is read from a file only this server's service user can open: as an argument it would show in
-      # this server's process list for as long as the helper runs.
-      - "--password-file={{ win_password_file }}"
-    # Installing only: in verify mode the backend sends none of the me_windows_file / dest_dir / install_args settings, and
-    # nothing below reads these four outside the install block.
-    setup_path: "{{ me_windows_dest_dir }}\\{{ me_windows_file | basename }}"
-    install_cmd: "\"{{ setup_path }}\" {{ me_windows_install_args }}"
-    remove_cmd: "del /f /q \"{{ setup_path }}\""
-    # Reads the first check below, so it can only be used once that task has run.
-    bin_before_found: "{{ (bin_before.results | map(attribute='stdout') | map('from_json') | selectattr('exists') | list | length) > 0 }}"
-  tasks:
-    # The helper's stat takes the path as it is written: it is the host that matches names against it, so the wildcard in
-    # the newer build's path is expanded there, the way "dir" would.
-    - name: Look for the agent binary at each known location
-      ansible.builtin.command:
-        argv: "{{ deploy + ['stat', '--path=' ~ item] }}"
-      loop: "{{ me_windows_binaries }}"
-      register: bin_before
-      changed_when: false
-      failed_when: false
-
-    # "or" short-circuits, so from_json is never handed stdout that the helper never printed. A message that starts
-    # "AGENT_ERROR:" is shown to the user as written, so what follows has to be a sentence they can act on.
-    - name: Stop if the asset could not be read
-      ansible.builtin.fail:
-        msg: "AGENT_ERROR: {{ (item.stdout | from_json).error if item.rc == 0 else ((item.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-      loop: "{{ bin_before.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.rc != 0 or not (item.stdout | from_json).ok
-
-    - name: Copy the setup file and install
-      when: me_mode == 'install' and not (bin_before_found | bool)
-      block:
-        - name: Read the name the asset calls itself
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=hostname'] }}"
-          register: asset_name
-          changed_when: false
-          failed_when: false
-
-        - name: Stop if the asset could not be asked its name
-          vars:
-            why: "{{ (asset_name.stdout | from_json).error if asset_name.rc == 0 else ((asset_name.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The asset could not be asked what it calls itself: {{ why }}"
-          when: asset_name.rc != 0 or not (asset_name.stdout | from_json).ok
-
-        # The agent enrolls in ManageEngine under the machine's own name, so a host that was never renamed would be
-        # filed as localhost.localdomain and collide with every other unnamed host.
-        - name: Stop if the asset has no name of its own
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: This asset still calls itself localhost.localdomain. The ManageEngine agent enrolls under the machine's own name, so it would collide with every other host that was never renamed. Give the machine a real host name, then install the agent again."
-          when: (((asset_name.stdout | from_json).output | default('', true)) | trim | lower) == 'localhost.localdomain'
-
-        - name: Create the destination folder
-          ansible.builtin.command:
-            argv: "{{ deploy + ['mkdir', '--dir=' ~ me_windows_dest_dir] }}"
-          register: dest_dir
-          changed_when: dest_dir.rc == 0 and (dest_dir.stdout | from_json).ok and (dest_dir.stdout | from_json).created
-          failed_when: false
-
-        - name: Stop if the destination folder could not be created
-          vars:
-            why: "{{ (dest_dir.stdout | from_json).error if dest_dir.rc == 0 else ((dest_dir.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: {{ me_windows_dest_dir }} could not be created on the asset: {{ why }}"
-          when: dest_dir.rc != 0 or not (dest_dir.stdout | from_json).ok
-
-        # A folder created under C:\ inherits "Authenticated Users: Modify" from the drive root, and the installer is run from
-        # it as LocalSystem, so a standard user on the asset could swap the installer or plant a DLL beside it. A folder THIS
-        # run created is reset to administrators and SYSTEM only (by SID, so it works in any language). One that already
-        # existed is left as it was: it may hold other things, and securing it is the administrator's call - the README says so.
-        - name: Lock the new destination folder to administrators
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=icacls \"' ~ me_windows_dest_dir ~ '\" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F'] }}"
-          register: dest_locked
-          changed_when: true
-          failed_when: false
-          when: (dest_dir.stdout | from_json).created
-
-        - name: Say so if the new destination folder could not be locked down
-          ansible.builtin.debug:
-            msg: "AGENT_NOTE: The new folder {{ me_windows_dest_dir }} could not be restricted to administrators on the asset. Until it is, a standard user on that machine could replace the installer in it before it runs. Check the folder's permissions."
-          when: dest_locked is not skipped and (dest_locked.rc | default(1) != 0 or not (dest_locked.stdout | from_json).ok or (dest_locked.stdout | from_json).rc != 0)
-
-        - name: Copy the setup file from the shared path on the server
-          ansible.builtin.command:
-            argv: "{{ deploy + ['upload', '--dir=' ~ me_windows_dest_dir, '--src=' ~ me_windows_file] }}"
-          register: copied
-          changed_when: copied.rc == 0 and (copied.stdout | from_json).ok
-          failed_when: false
-
-        - name: Stop if the setup file could not be copied
-          vars:
-            why: "{{ (copied.stdout | from_json).error if copied.rc == 0 else ((copied.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: {{ me_windows_file | basename }} could not be copied to {{ me_windows_dest_dir }} on the asset: {{ why }}"
-          when: copied.rc != 0 or not (copied.stdout | from_json).ok
-
-        # The copy checks its own read-back size, so this is the second, independent answer to "is it really there?".
-        - name: Confirm the setup file arrived
-          ansible.builtin.command:
-            argv: "{{ deploy + ['stat', '--path=' ~ setup_path] }}"
-          register: setup_file
-          changed_when: false
-          failed_when: false
-
-        - name: Stop if the setup file is not on the asset
-          vars:
-            # The helper answers "ok" with "exists": false when the folder simply has no file by that name, and there
-            # is no "error" in that answer to quote, so the sentence says what was found instead.
-            why: "{{ ((setup_file.stdout | from_json).error | default('the folder has no file by that name', true)) if setup_file.rc == 0 else ((setup_file.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The setup file was not copied to {{ setup_path }} on the asset: {{ why }}"
-          when: setup_file.rc != 0 or not (setup_file.stdout | from_json).ok or not (setup_file.stdout | from_json).exists
-
-        - name: Run the installer from the destination folder
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--chdir=' ~ me_windows_dest_dir, '--timeout=420', '--cmd=' ~ install_cmd] }}"
-          register: installed
-          changed_when: true
-          failed_when: false
-
-        - name: Stop if the installer could not be started
-          vars:
-            why: "{{ (installed.stdout | from_json).error if installed.rc == 0 else ((installed.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The ManageEngine installer could not be started on the asset: {{ why }}"
-          when: installed.rc != 0 or not (installed.stdout | from_json).ok
-
-        # The installer ran: its own exit code and the end of its output are what say why it stopped (the backend shows 300
-        # characters). 1641 and 3010 are the installer saying "installed, a reboot is needed": both are successes.
-        - name: Stop if the installer failed
-          vars:
-            out: "{{ ((installed.stdout | from_json).output | default('', true)) | trim }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The ManageEngine installer failed on the asset (exit code {{ (installed.stdout | from_json).rc }}): {{ out[-200:] | default('it printed nothing', true) }}"
-          when: (installed.stdout | from_json).rc not in [0, 1641, 3010]
-
-        # The exit code alone does not prove the install worked: a command that only starts the installer exits 0 whatever
-        # the installer itself returned. The agent's own service appearing does prove it. Both service names are asked in ONE
-        # call, over and over for a minute (12 x 5s), so an agent that registers under either name at any moment of that
-        # minute is seen - looping over the names would have polled the first for 30s and only then looked at the second.
-        - name: Wait for the agent service to appear
-          ansible.builtin.command:
-            argv: "{{ deploy + ['service'] + (me_windows_services | map('regex_replace', '^', '--name=') | list) }}"
-          register: svc_wait
-          changed_when: false
-          failed_when: false
-          until: svc_wait.rc == 0 and (svc_wait.stdout | from_json).ok and (svc_wait.stdout | from_json).state != 'notfound'
-          retries: 12
-          delay: 5
-          # Running out of retries is not the end of this step: the next task says what was, or was not, found.
-          ignore_errors: true
-
-        - name: Stop if the agent service did not appear
-          vars:
-            read_ok: "{{ svc_wait.rc == 0 and (svc_wait.stdout | from_json).ok }}"
-            why: "{{ (svc_wait.stdout | from_json).error if svc_wait.rc == 0 else ((svc_wait.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: {{ 'The ManageEngine installer finished, but no agent service appeared on the asset within a minute. The install may have rolled back; the installer log on the asset says why.' if read_ok | bool else 'The ManageEngine agent service could not be read on the asset: ' ~ why }}"
-          when: svc_wait.rc != 0 or not (svc_wait.stdout | from_json).ok or (svc_wait.stdout | from_json).state == 'notfound'
-
-        - name: Set the agent service to start automatically and start it
-          vars:
-            # The helper answers with the service's key name, which is what sc.exe needs; the names the backend sends
-            # are the ones shown in services.msc.
-            found_service: "{{ (svc_wait.stdout | from_json).name }}"
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=60', '--cmd=sc.exe config \"' ~ found_service ~ '\" start= auto & sc.exe start \"' ~ found_service ~ '\"'] }}"
-          register: svc_started
-          changed_when: true
-          failed_when: false
-
-        - name: Stop if the agent service could not be started
-          vars:
-            why: "{{ (svc_started.stdout | from_json).error if svc_started.rc == 0 else ((svc_started.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The ManageEngine agent service could not be started on the asset: {{ why }}"
-          when: svc_started.rc != 0 or not (svc_started.stdout | from_json).ok
-
-        # sc.exe gives back the Windows error code, and 1056 is "the service is already running": the installer starts it itself.
-        - name: Stop if the agent service refused to start
-          vars:
-            sc_out: "{{ ((svc_started.stdout | from_json).output | default('', true)) | trim }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: Windows did not start the ManageEngine agent service (sc.exe exit code {{ (svc_started.stdout | from_json).rc }}): {{ sc_out[-200:] | default('sc.exe printed nothing', true) }}"
-          when: (svc_started.stdout | from_json).rc not in [0, 1056]
-
-        # sc.exe start returns as soon as the service is START_PENDING. Read in the next steps, that would report a good
-        # install as "start_pending", so it is given half a minute to reach Running first. If it still has not, the
-        # report line says what state it is in rather than guessing.
-        - name: Wait for the agent service to be running
-          vars:
-            found_service: "{{ (svc_wait.stdout | from_json).name }}"
-          ansible.builtin.command:
-            argv: "{{ deploy + ['service', '--name=' ~ found_service] }}"
-          register: svc_running
-          changed_when: false
-          failed_when: false
-          until: svc_running.rc == 0 and (svc_running.stdout | from_json).ok and (svc_running.stdout | from_json).state == 'running'
-          retries: 6
-          delay: 5
-          ignore_errors: true
-
-        - name: Stop if the agent service could not be read
-          vars:
-            why: "{{ (svc_running.stdout | from_json).error if svc_running.rc == 0 else ((svc_running.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-          ansible.builtin.fail:
-            msg: "AGENT_ERROR: The ManageEngine agent service could not be read on the asset after it was started: {{ why }}"
-          when: svc_running.rc != 0 or not (svc_running.stdout | from_json).ok
-
-        # Only reached when every step above worked: a failed install deliberately leaves the setup file behind to look at.
-        # Only the file this run copied in is removed - the folder is the one set in Install settings and may well hold
-        # other things, so it is left alone.
-        - name: Remove the setup file from the asset
-          ansible.builtin.command:
-            argv: "{{ deploy + ['exec', '--timeout=30', '--cmd=' ~ remove_cmd] }}"
-          register: cleaned
-          changed_when: true
-          failed_when: false
-
-        # A setup file left behind must not fail an install that worked, so this says so instead of stopping.
-        - name: Say so if the setup file could not be removed
-          ansible.builtin.debug:
-            msg: "The agent is installed, but {{ setup_path }} may still be on the asset: the command that deletes it did not report success. Remove it there when convenient."
-          when: cleaned.rc | default(1) != 0 or not (cleaned.stdout | from_json).ok or (cleaned.stdout | from_json).rc != 0
-
-      always:
-        # What a step had to leave on the asset - a temporary Windows service, a temp file it could not remove - is named in
-        # the helper's "cleanup" field, on a failed step as well as a good one. It is printed here, in an always section, so
-        # it is said whether the run went on or stopped. A step that never ran is not registered, hence default({}).
-        - name: Say what could not be cleaned up on the asset
-          vars:
-            left: "{{ [asset_name | default({}), dest_locked | default({}), installed | default({}), svc_started | default({}), cleaned | default({})] | selectattr('stdout', 'defined') | selectattr('rc', 'equalto', 0) | map(attribute='stdout') | map('from_json') | selectattr('cleanup', 'defined') | rejectattr('cleanup', 'equalto', 'ok') | map(attribute='cleanup') | list }}"
-          ansible.builtin.debug:
-            msg: "AGENT_CLEANUP: {{ left | join(' ') }}"
-          when: left | length > 0
-
-    - name: Look for the agent binary at each known location again
-      ansible.builtin.command:
-        argv: "{{ deploy + ['stat', '--path=' ~ item] }}"
-      loop: "{{ me_windows_binaries }}"
-      register: bin_after
-      changed_when: false
-      failed_when: false
-
-    - name: Stop if the asset could not be read after the install
-      ansible.builtin.fail:
-        msg: "AGENT_ERROR: {{ (item.stdout | from_json).error if item.rc == 0 else ((item.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-      loop: "{{ bin_after.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.rc != 0 or not (item.stdout | from_json).ok
-
-    - name: Read the agent service under each name it ships with
-      ansible.builtin.command:
-        argv: "{{ deploy + ['service', '--name=' ~ item] }}"
-      loop: "{{ me_windows_services }}"
-      register: svc
-      changed_when: false
-      failed_when: false
-
-    # A service that is not installed comes back as state "notfound", so ok being false means the asset could not be asked at all.
-    - name: Stop if the agent service could not be read
-      ansible.builtin.fail:
-        msg: "AGENT_ERROR: The service {{ item.item }} could not be read on the asset: {{ (item.stdout | from_json).error if item.rc == 0 else ((item.stderr | default('', true) | trim | truncate(300)) or 'the SMB helper could not be started on this server') }}"
-      loop: "{{ svc.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.rc != 0 or not (item.stdout | from_json).ok
-
-    # Which candidate answered is reported as its position in the list the backend sent, because the detail field of the
-    # result line allows no backslashes and no colons: a running service wins, then one that is installed at all, and
-    # failing both the first name. The binary is the first of its locations that has one.
-    - name: Report
-      vars:
-        bin_states: "{{ bin_after.results | map(attribute='stdout') | map('from_json') | map(attribute='exists') | list }}"
-        svc_states: "{{ svc.results | map(attribute='stdout') | map('from_json') | map(attribute='state') | list }}"
         bin_found: "{{ true in bin_states }}"
         bin_idx: "{{ bin_states.index(true) if true in bin_states else 0 }}"
         svc_live: "{{ svc_states | reject('in', ['', 'notfound']) | list }}"

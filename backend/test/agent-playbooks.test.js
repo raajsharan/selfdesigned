@@ -1,16 +1,14 @@
 // The ME / Nessus playbooks and the files a real run hands them. Ansible and a YAML parser are not available here, so the plays are
 // read as text and the backend's side is driven for real, with child_process.execFile replaced. What this checks:
-//   * the three plays are all there (linux, windows over SSH, windows over SMB) and no play mentions WinRM;
-//   * the INVENTORY file and the EXTRA-VARS file a run writes - the group the host is put in, and that an SMB run sends no Ansible
-//     login and no password, only win_password_file pointing at a 0600 file this run owns;
-//   * every variable the SMB play reads is one the backend actually sends, or one the play defines or registers itself - this is
-//     what catches a typo like me_windows_binarise;
-//   * each call of the SMB helper is followed by a guard that turns its "ok": false into an AGENT_ERROR sentence;
+//   * each playbook has its Linux play and its Windows play (reached over WinRM, or over the asset's own OpenSSH Server);
+//   * the INVENTORY file and the EXTRA-VARS file a run writes: the group the host is put in, and the WinRM / SSH connection settings;
+//   * the Windows install runs elevated (become runas SYSTEM, as the reference project does it), and the installers are bounded (async);
+//   * every variable a play reads is one the backend actually sends, or one the play defines or registers itself - this is what
+//     catches a typo like me_windows_binarise;
 //   * the report line the play prints still matches, whole, the regular expression the backend parses it with, and
 //     meAnsibleService maps its binidx / svcidx back to the path and the service name the frontend reads;
-//   * no command carrying the Tenable linking key is ever a helper argument (it goes through a 0600 file, no_log);
 //   * the install process itself: reboot-pending exit codes, waiting for the SERVICE, confirming the copy, refusing an unnamed
-//     host, leaving the destination folder alone, and a step budget that fits inside the runner's whole-run cap.
+//     host, leaving the destination folder alone, the Tenable linking key kept out of logs, and the Linux steps of the reference project.
 // No database, no backend server, no Ansible.
 //   npm run test:agent-playbooks
 const test = require('node:test');
@@ -50,7 +48,6 @@ const read = (p) => fs.readFileSync(p, 'utf8');
 const ME = read(path.join(ANSIBLE, 'me_agent.yml'));
 const NESSUS = read(path.join(ANSIBLE, 'nessus_agent.yml'));
 const RUNNER_SRC = read(path.resolve(__dirname, '../src/services/ansibleRunner.js'));
-const DEPLOY_SRC = read(path.resolve(__dirname, '../scripts/win_deploy.py'));
 const PLAYBOOKS = [['me_agent.yml', ME], ['nessus_agent.yml', NESSUS]];
 
 // ---- the backend's own contract, read out of the backend rather than copied ------------------------------------------------
@@ -67,12 +64,8 @@ function markerOf(service) {
   assert.ok(m, `${service} no longer passes a marker the way this test reads it`);
   return m[1];
 }
-/** The service states win_deploy.py can report, plus the "not installed" one. */
-const SERVICE_STATES = (() => {
-  const block = DEPLOY_SRC.match(/SERVICE_STATE_NAMES\s*=\s*\{([\s\S]*?)\n\}/);
-  assert.ok(block, 'win_deploy.py no longer lists the service states the way this test reads them');
-  return [...new Set([...block[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).concat('notfound'))];
-})();
+/** The service states a report line can carry (win_service_info's state names, with "start_pending" spelled the way PowerShell does), plus "not installed". */
+const SERVICE_STATES = ['running', 'stopped', 'paused', 'start_pending', 'stop_pending', 'pause_pending', 'continue_pending', 'notfound'];
 
 // ---- reading the playbooks --------------------------------------------------------------------------------------------------
 
@@ -94,10 +87,9 @@ const playFor = (text, hosts) => {
   assert.ok(p, `the playbook has no "hosts: ${hosts}" play`);
   return p.text;
 };
-const smbPlay = (text) => playFor(text, 'windows_smb');
-const sshPlay = (text) => playFor(text, 'windows');
-/** Both Windows plays of both playbooks: [label, playText]. An install must behave the same whichever way the asset is reached. */
-const WINDOWS_PLAYS = PLAYBOOKS.flatMap(([name, text]) => [[`${name} over SSH`, sshPlay(text)], [`${name} over SMB`, smbPlay(text)]]);
+const windowsPlay = (text) => playFor(text, 'windows');
+/** The Windows play of each playbook: [label, playText]. WinRM and SSH only differ in the inventory, so one play serves both. */
+const WINDOWS_PLAYS = PLAYBOOKS.map(([name, text]) => [`${name} (Windows play)`, windowsPlay(text)]);
 
 /**
  * The tasks of a play, in file order, at any depth (a task inside a block counts). Comment lines are dropped: a comment sits
@@ -196,13 +188,6 @@ async function run(opts) {
   capture.writes = writes;
   return capture;
 }
-/** The variables runPlaybook itself adds for an SMB run (ansible_connection, win_target_*, win_deploy_*, win_smb_port). */
-async function transportVars() {
-  const r = await run({ smb: true, asset: WIN });
-  assert.ok(r.vars.ansible_connection === 'local', 'runPlaybook did not write the extra-vars of an SMB run');
-  return Object.keys(r.vars);
-}
-
 const meCfg = { locations: { Burlington: { windows_file: file('Burlington_Agent.exe'), linux_files: [file('UEMS_LinuxAgent.bin'), file('serverinfo.json')] } }, windows_dest_dir: 'C:\\Temp\\Agent', windows_install_args: '-s', linux_dest_dir: '/tmp/me-agent', linux_install_args: '-s' };
 const nessusCfg = { linking_key: 'a'.repeat(32), groups: 'Servers', manager_host: '', manager_port: '', windows_installer_file: file('NessusAgent.msi'), windows_dest_dir: 'C:\\Temp\\Agent' };
 /** Every variable name the service can send, verifying and installing, on either OS. */
@@ -220,12 +205,11 @@ const nessusVars = () => [
 // ---- the inventory and the extra-vars a run writes -----------------------------------------------------------------------------
 
 test('the inventory file puts the host in the group the play that must run claims', async () => {
-  // Nothing used to read this file, so the group could be renamed to one no play has and every other test stayed green while
-  // the whole SMB feature was dead. Each group here is the "hosts:" of a play that exists.
+  // Nothing else reads this file, so the group could be renamed to one no play has and every other test would stay green while the
+  // whole feature was dead. Each group here is the "hosts:" of a play that exists.
   const cases = [
-    ['windows_smb', { smb: true, asset: WIN }],
     ['windows', { asset: WIN }],
-    ['windows', { asset: WIN, winrm: { port: 5985, https: false } }],   // Hyper-V discovery: still SSH-style group, WinRM transport
+    ['windows', { asset: WIN, winrm: { port: 5985, https: false } }],
     ['linux', { asset: LINUX }],
   ];
   for (const [group, opts] of cases) {
@@ -233,57 +217,47 @@ test('the inventory file puts the host in the group the play that must run claim
     assert.equal(r.inventory, `[${group}]\ntarget ansible_host=${opts.asset.host}\n`, JSON.stringify(opts));
   }
   const hosts = PLAYBOOKS.flatMap(([, text]) => plays(text).map((p) => p.hosts));
-  for (const group of ['windows_smb', 'windows', 'linux']) assert.ok(hosts.includes(group), `no play has "hosts: ${group}"`);
+  for (const group of ['windows', 'linux']) assert.ok(hosts.includes(group), `no play has "hosts: ${group}"`);
 });
 
-test('an SMB run sends no Ansible login and no password: only win_password_file, 0600, holding the password exactly', async () => {
-  const r = await run({ smb: true, asset: WIN });
-  for (const key of ['ansible_user', 'ansible_password', 'ansible_become_password', 'win_target_password']) {
-    assert.equal(key in r.vars, false, `${key} must not be in the extra-vars of an SMB run`);
-  }
-  assert.equal(JSON.stringify(r.vars).includes(WIN.password), false, 'the password must not be in the extra-vars at all');
-  assert.equal(typeof r.vars.win_password_file, 'string');
-  assert.equal(path.dirname(r.vars.win_password_file), r.runDir, "the password file belongs in the run's own folder, which is deleted afterwards");
-  assert.equal(r.pw.exists, true, 'the password file was never written');
-  assert.equal(r.pw.text, WIN.password, 'the helper reads the file as it is, so a trailing newline would become part of the password');
-  const written = r.writes.find((w) => w.name === path.basename(r.vars.win_password_file));
-  assert.equal(written.options && written.options.mode, 0o600, 'the password file must be created 0600');
-  assert.equal(r.writes.find((w) => w.name === 'vars.json').options.mode, 0o600);
-  // The run folder is removed without being waited for, so give it a moment before saying the password outlived the run.
-  for (let i = 0; i < 60 && fs.existsSync(r.vars.win_password_file); i++) await new Promise((done) => setTimeout(done, 50));
-  assert.equal(fs.existsSync(r.vars.win_password_file), false, 'the run folder, password file and all, must be gone when the run ends');
+test('a WinRM run logs in as the asset over NTLM on the port it was given, and uses no SSH settings', async () => {
+  let r = await run({ asset: WIN, winrm: { port: 5985, https: false } });
+  assert.equal(r.vars.ansible_connection, 'winrm');
+  assert.equal(r.vars.ansible_port, 5985);
+  assert.equal(r.vars.ansible_winrm_scheme, 'http');
+  assert.equal(r.vars.ansible_winrm_transport, 'ntlm');
+  assert.equal(r.vars.ansible_user, WIN.username);
+  assert.equal(r.vars.ansible_password, WIN.password);
+  assert.equal('ansible_ssh_common_args' in r.vars, false, 'WinRM has no SSH arguments');
+  assert.equal('ansible_shell_type' in r.vars, false);
+  r = await run({ asset: WIN, winrm: { port: 5986, https: true } });
+  assert.equal(r.vars.ansible_port, 5986);
+  assert.equal(r.vars.ansible_winrm_scheme, 'https');
 });
 
-test('an SSH run still logs in as Ansible, and writes no password file', async () => {
+test('an SSH run still logs in as Ansible: a Windows asset with a PowerShell shell, a Linux one with become', async () => {
   for (const asset of [WIN, LINUX]) {
     const r = await run({ asset });
+    assert.equal(r.vars.ansible_connection, 'ssh', asset.os);
     assert.equal(r.vars.ansible_user, asset.username, asset.os);
     assert.equal(r.vars.ansible_password, asset.password, asset.os);
-    assert.equal('win_password_file' in r.vars, false, asset.os);
-    assert.equal(r.writes.some((w) => w.name === 'win_password'), false, asset.os);
+    assert.equal(r.vars.ansible_port, 22, asset.os);
   }
-});
-
-test("the asset's domain reaches the helper, and an empty one is sent as empty", async () => {
-  assert.equal((await run({ smb: true, asset: WIN })).vars.win_target_domain, 'CORP');
-  assert.equal((await run({ smb: true, asset: { ...WIN, domain: '' } })).vars.win_target_domain, '');
-  assert.equal((await run({ smb: true, asset: { ...WIN, domain: undefined } })).vars.win_target_domain, '');
-  const r = await run({ smb: true, asset: { ...WIN, host: '10.1.2.3', username: 'svc-install' } });
-  assert.equal(r.vars.win_target_host, '10.1.2.3');
-  assert.equal(r.vars.win_target_user, 'svc-install');
+  assert.equal((await run({ asset: WIN })).vars.ansible_shell_type, 'powershell');
+  assert.equal((await run({ asset: LINUX })).vars.ansible_become, true);
 });
 
 test('the whole-run cap is 20 minutes, reaches execFile, and AGENT_RUN_TIMEOUT_MS moves it', async () => {
   delete process.env.AGENT_RUN_TIMEOUT_MS;
   assert.equal(runTimeoutMs(), 20 * 60 * 1000);
-  assert.equal((await run({ smb: true, asset: WIN })).opts.timeout, 20 * 60 * 1000, 'the cap must be the one execFile is given');
+  assert.equal((await run({ asset: WIN })).opts.timeout, 20 * 60 * 1000, 'the cap must be the one execFile is given');
   try {
     process.env.AGENT_RUN_TIMEOUT_MS = String(45 * 60 * 1000);
-    assert.equal((await run({ smb: true, asset: WIN })).opts.timeout, 45 * 60 * 1000);
+    assert.equal((await run({ asset: WIN })).opts.timeout, 45 * 60 * 1000);
     for (const bad of ['30000', String(3 * 60 * 60 * 1000), 'soon', '12.5']) {
       process.env.AGENT_RUN_TIMEOUT_MS = bad;
       capture = null;
-      const r = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, smb: true, asset: WIN });
+      const r = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, asset: WIN });
       assert.equal(r.kind, 'failed', bad);
       assert.match(r.msg, /AGENT_RUN_TIMEOUT_MS/, bad);
       assert.equal(capture, null, `ansible-playbook must not be started with a nonsense cap (${bad})`);
@@ -293,83 +267,86 @@ test('the whole-run cap is 20 minutes, reaches execFile, and AGENT_RUN_TIMEOUT_M
 
 // ---- the plays ------------------------------------------------------------------------------------------------------------------
 
-test('each playbook still has its Linux and Windows-over-SSH plays, and has gained the Windows-over-SMB play', () => {
+test('each playbook has a Linux play and a Windows play, and no play for any other transport', () => {
   for (const [name, text] of PLAYBOOKS) {
-    const hosts = plays(text).map((p) => p.hosts);
-    assert.deepEqual(hosts, ['linux', 'windows', 'windows_smb'], `${name}: the plays, in order`);
-    const play = smbPlay(text);
-    assert.match(play, /^\s+connection:\s*local$/m, `${name}: the SMB play runs on the Ansible controller`);
-    assert.match(play, /^\s+gather_facts:\s*false$/m, `${name}: facts cannot be gathered over SMB`);
-    assert.doesNotMatch(play, /^\s+cmd:\s/m, `${name}: every helper call uses argv, so nothing needs shell quoting`);
+    assert.deepEqual(plays(text).map((p) => p.hosts), ['linux', 'windows'], `${name}: the plays, in order`);
   }
 });
 
-test('the password reaches the helper in a file, never in the environment Ansible turns into a command-line prefix', () => {
-  for (const [name, text] of PLAYBOOKS) {
-    const play = smbPlay(text);
-    assert.match(play, /- "--password-file=\{\{ win_password_file \}\}"/, `${name}: the helper is told where the password file is`);
-    // Ansible implements a play's environment: as a shell env prefix on the module command line, so this server's whole
-    // process list could read the password for as long as the run lasted.
-    assert.doesNotMatch(text, /WIN_DEPLOY_PASSWORD/, `${name}: the password must not travel in the environment`);
-    assert.doesNotMatch(text, /^\s+environment:/m, `${name}: no play may use environment: to carry a secret`);
-    assert.doesNotMatch(text, /win_target_password/, `${name}: the password is not an extra-var any more`);
+test('the Windows install runs elevated as SYSTEM, the way the reference project does it, and never on a Verify', () => {
+  for (const [label, play] of WINDOWS_PLAYS) {
+    const at = play.indexOf('become_user: SYSTEM');
+    assert.ok(at > 0, `${label}: the install block is not elevated`);
+    // The header of the task that owns the become: from its "- name:" down to its "block:".
+    const head = play.slice(play.lastIndexOf('\n    - name:', at), play.indexOf('block:', at));
+    assert.match(head, /become:\s*true/, label);
+    assert.match(head, /become_method:\s*ansible\.builtin\.runas/, `${label}: runas, so the token is not the UAC-filtered one`);
+    assert.match(head, /when:\s*(?:me|nessus)_mode == 'install'/, `${label}: a Verify must never enter the elevated block`);
+    // Elevation is asked of Ansible, not of the command: a -Verb RunAs would start a second, unelevated-looking process.
+    assert.doesNotMatch(play, /-Verb\s+RunAs/i, label);
+    assert.equal((play.match(/become_user:/g) || []).length, 1, `${label}: only the install block is elevated`);
   }
 });
 
-test('neither playbook mentions WinRM any more', () => {
-  assert.doesNotMatch(ME, /winrm/i, 'me_agent.yml');
-  assert.doesNotMatch(NESSUS, /winrm/i, 'nessus_agent.yml');
+test('the ManageEngine installers are bounded (async), and well inside the whole-run cap; the Nessus ones carry no async', () => {
+  delete process.env.AGENT_RUN_TIMEOUT_MS;
+  const cap = runTimeoutMs() / 1000;
+  const meWin = tasks(windowsPlay(ME)).find((t) => nameOf(t) === 'Run the installer from the destination folder');
+  const meLinux = tasks(playFor(ME, 'linux')).find((t) => /Run the installer/.test(nameOf(t) || ''));
+  assert.ok(meWin && meLinux, 'the two ManageEngine installer tasks were not found');
+  for (const [label, task] of [['Windows', meWin], ['Linux', meLinux]]) {
+    const asyncS = Number((task.match(/async:\s*(\d+)/) || [])[1]);
+    const poll = Number((task.match(/poll:\s*(\d+)/) || [])[1]);
+    assert.ok(asyncS >= 60 && poll >= 1, `${label}: the installer has no time limit (async ${asyncS}, poll ${poll})`);
+    // The installer may use its whole async, then the play still waits for the service (up to retries x delay) and does the rest.
+    const waits = [...(label === 'Windows' ? windowsPlay(ME) : playFor(ME, 'linux')).matchAll(/retries:\s*(\d+)\s*\n\s*delay:\s*(\d+)/g)].map((m) => +m[1] * +m[2]).reduce((a, b) => a + b, 0);
+    assert.ok(asyncS + waits + 120 <= cap, `${label}: async ${asyncS}s plus the waits (${waits}s) and the rest of the run must fit inside the ${cap}s cap`);
+    assert.match(task, /failed_when:\s*false/, `${label}: a guard after it reads the exit code and says why`);
+  }
+  // Nessus: the command that links the agent carries the key and is no_log; Tenable's own command reads it from stdin. No async there.
+  assert.equal(/\basync:/.test(NESSUS), false, 'nessus_agent.yml must not use async');
 });
 
-test('every variable the ManageEngine SMB play reads is one the backend sends, or one the play defines', async () => {
-  const supplied = new Set([...(await transportVars()), ...meVars(), ...PROVIDED, ...defined(smbPlay(ME))]);
-  const unknown = [...referenced(smbPlay(ME))].filter((n) => !supplied.has(n));
-  assert.deepEqual(unknown, [], `me_agent.yml reads variables nobody sets: ${unknown.join(', ')}`);
+test('every variable a play reads is one the backend sends, or one the play defines, registers or gets from Ansible', () => {
+  const builtin = (n) => PROVIDED.includes(n) || /^ansible_/.test(n) || n === 'inventory_hostname';
+  for (const [name, text, sent] of [['me_agent.yml', ME, meVars()], ['nessus_agent.yml', NESSUS, nessusVars()]]) {
+    for (const hosts of ['linux', 'windows']) {
+      const play = playFor(text, hosts);
+      const supplied = new Set([...sent, ...defined(play)]);
+      const unknown = [...referenced(play)].filter((n) => !supplied.has(n) && !builtin(n));
+      assert.deepEqual(unknown, [], `${name} (${hosts}) reads variables nobody sets: ${unknown.join(', ')}`);
+    }
+  }
 });
 
-test('every variable the Nessus SMB play reads is one the backend sends, or one the play defines', async () => {
-  const supplied = new Set([...(await transportVars()), ...nessusVars(), ...PROVIDED, ...defined(smbPlay(NESSUS))]);
-  const unknown = [...referenced(smbPlay(NESSUS))].filter((n) => !supplied.has(n));
-  assert.deepEqual(unknown, [], `nessus_agent.yml reads variables nobody sets: ${unknown.join(', ')}`);
-});
-
-test('a typo in a variable name would be caught, and named', async () => {
-  const supplied = new Set([...(await transportVars()), ...meVars(), ...PROVIDED]);
-  const broken = smbPlay(ME).replace(/me_windows_binaries/g, 'me_windows_binarise');
-  const unknown = [...referenced(broken)].filter((n) => !supplied.has(n) && !defined(broken).has(n));
+test('a typo in a variable name would be caught, and named', () => {
+  const sent = new Set([...meVars(), ...PROVIDED]);
+  const broken = windowsPlay(ME).replace(/me_windows_binaries/g, 'me_windows_binarise');
+  const unknown = [...referenced(broken)].filter((n) => !sent.has(n) && !defined(broken).has(n));
   assert.deepEqual(unknown, ['me_windows_binarise'], 'the check must notice a name nobody sets, and only that one');
 });
 
-test('each call of the SMB helper is guarded, so its "ok": false becomes an AGENT_ERROR sentence', () => {
-  for (const [name, text] of PLAYBOOKS) {
-    const play = smbPlay(text);
-    const all = tasks(play);
-    const helpers = all.filter((t) => /argv:\s*"\{\{ deploy \+/.test(t));
-    assert.ok(helpers.length >= 4, `${name}: the folder, the copy, the install and the check are each a task of their own`);
-    for (const task of helpers) {
-      const label = `${name}: ${nameOf(task)}`;
-      const reg = task.match(/register:\s*([A-Za-z_][A-Za-z0-9_]*)/);
-      assert.ok(reg, `${label}: a helper call must register its result`);
-      assert.match(task, /failed_when:\s*false/, `${label}: the helper's own exit code must not end the run - the guard reads its JSON`);
-      // Two helper calls answer for themselves instead: the retry loop (its own task reads every result) and the version
-      // read, whose result the report line defaults. Everything else must be followed by an AGENT_ERROR guard that reads it.
-      if (/^\s+until:/m.test(task)) continue;
-      if (new RegExp(`${reg[1]}\\.rc \\| default\\(`).test(play)) continue;
-      const i = all.indexOf(task);
-      // A looped helper call registers one result per candidate, so its guard loops over <register>.results instead of reading .rc.
-      const reads = new RegExp(`${reg[1]}\\.(rc|results)\\b`);
-      const guard = all.slice(i + 1, i + 3).find((t) => /ansible\.builtin\.fail/.test(t) && /AGENT_ERROR:/.test(t) && reads.test(t));
-      assert.ok(guard, `${label}: no AGENT_ERROR guard reads ${reg[1]}`);
-    }
+test('the Ansible requirements are listed: pywinrm for pip, the ansible.windows collection for ansible-galaxy', () => {
+  const pip = read(path.join(ANSIBLE, 'requirements.txt'));
+  assert.match(pip, /^pywinrm>=/m, 'pywinrm is what the winrm connection plugin imports');
+  const galaxy = read(path.join(ANSIBLE, 'requirements.yml'));
+  assert.match(galaxy, /name:\s*ansible\.windows/);
+  const readme = read(path.resolve(__dirname, '../../README.md'));
+  assert.match(readme, /requirements\.txt/);
+  assert.match(readme, /ansible-galaxy collection install/);
+  assert.match(readme, /Enable-PSRemoting/);
+  // Every collection a task names has to be one the requirements file installs.
+  for (const m of (ME + NESSUS).matchAll(/\b(?:ansible|community)\.(?!builtin)([a-z_]+)\.[a-z_]+/g)) {
+    assert.match(galaxy, new RegExp(`name:\\s*${m[0].split('.').slice(0, 2).join('\\.')}`), `${m[0]} is not in requirements.yml`);
   }
 });
 
 // ---- the result line ----------------------------------------------------------------------------------------------------------
 
-test('the ManageEngine SMB play prints a result line the backend can parse, whatever the asset says', () => {
+test('the ManageEngine Windows play prints a result line the backend can parse, whatever the asset says', () => {
   const marker = markerOf('meAnsibleService.js');
   const re = resultRe(marker);
-  const lines = renderings(smbPlay(ME), marker);
+  const lines = renderings(windowsPlay(ME), marker);
   assert.ok(lines.length >= 8, 'every combination of binary and service state is covered');
   for (const line of lines) {
     const m = line.match(re);
@@ -382,14 +359,14 @@ test('the ManageEngine SMB play prints a result line the backend can parse, what
     assert.match(detail.svcidx, /^[0-9]+$/, line);
   }
   // present/missing and binary=found/notfound are the same answer twice, so they have to be asked of the same thing.
-  const [presence, binary] = [...reportTemplate(smbPlay(ME), marker).matchAll(/\{\{([\s\S]*?)\}\}/g)].slice(0, 2);
+  const [presence, binary] = [...reportTemplate(windowsPlay(ME), marker).matchAll(/\{\{([\s\S]*?)\}\}/g)].slice(0, 2);
   assert.deepEqual(namesIn(presence[1]).sort(), namesIn(binary[1]).sort(), 'the report could say "present" with "binary=notfound"');
 });
 
-test('the Nessus SMB play prints a result line the backend can parse, version or no version', () => {
+test('the Nessus Windows play prints a result line the backend can parse, version or no version', () => {
   const marker = markerOf('nessusAnsibleService.js');
   const re = resultRe(marker);
-  const lines = renderings(smbPlay(NESSUS), marker);
+  const lines = renderings(windowsPlay(NESSUS), marker);
   assert.ok(lines.length >= 4);
   for (const line of lines) {
     const m = line.match(re);
@@ -401,7 +378,7 @@ test('the Nessus SMB play prints a result line the backend can parse, version or
 
 test('a Nessus agent whose version could not be read is present with an empty version, not missing', () => {
   const marker = markerOf('nessusAnsibleService.js');
-  for (const [label, play] of [['over SSH', sshPlay(NESSUS)], ['over SMB', smbPlay(NESSUS)]]) {
+  for (const [label, play] of [['Windows play', windowsPlay(NESSUS)]]) {
     const lines = renderings(play, marker);
     assert.ok(lines.includes('NESSUS_RESULT|present|'), `${label}: "installed, version unread" must still read as present, got ${lines.join(' / ')}`);
     // The stat just before it proved nessuscli.exe is there, so the version read must have no say in present / missing.
@@ -452,41 +429,12 @@ async function meDetail(osName, detail) {
 
 // ---- the linking key ------------------------------------------------------------------------------------------------------------
 
-test('no command carrying the Tenable linking key is ever an argument of the SMB helper', () => {
-  const play = smbPlay(NESSUS);
-  const carriers = secretCarriers(play);
-  assert.ok(carriers.has('install_cmd_msi') && carriers.has('link_cmd'), `the two commands built from the key must be seen as carriers, got ${[...carriers].join(', ')}`);
-  // Over SMB the helper is a process on THIS server, so anything in its argv is in this server's process list for the whole run.
-  for (const m of play.matchAll(/^\s+argv:\s*(.+)$/gm)) {
-    for (const c of carriers) assert.equal(m[1].includes(c), false, `${c} must not be in a helper argv: ${m[1].trim()}`);
-  }
-  assert.match(play, /'--cmd-file=' ~ cmd_file/, 'a command carrying the key is handed over in a file');
-});
-
-test('every task that writes a command carrying the linking key is no_log and 0600, and deletes it again', () => {
-  const play = smbPlay(NESSUS);
-  const all = tasks(play);
-  const carriers = secretCarriers(play);
-  const writers = all.filter((t) => /ansible\.builtin\.copy/.test(t) && [...carriers].some((c) => t.includes(c)));
-  assert.equal(writers.length, 2, 'the .msi install command and the .exe link command are each written to a file');
-  for (const task of writers) {
-    const label = `nessus_agent.yml: ${nameOf(task)}`;
-    assert.match(task, /no_log:\s*true/, `${label}: a task holding the linking key must not be logged`);
-    assert.match(task, /mode:\s*"0600"/, `${label}: only this server's service user may read it`);
-    assert.match(task, /dest:\s*"\{\{ cmd_file \}\}"/, label);
-  }
-  // The file is removed by its own play, not only by the backend deleting the run folder.
-  const removers = all.filter((t) => /state:\s*absent/.test(t) && t.includes('cmd_file'));
-  assert.equal(removers.length, 2, 'each command file is removed again by the task after the one that uses it');
-  assert.match(play, /cmd_file: "\{\{ win_password_file \| dirname \}\}\//, "the command file lives in the run's own 0700 folder");
-});
-
-test('the Windows-over-SSH tasks that carry the linking key are no_log, and fail on the exit code alone', () => {
-  const all = tasks(sshPlay(NESSUS));
+test('the Windows tasks that carry the linking key are no_log, and fail on the exit code alone', () => {
+  const all = tasks(windowsPlay(NESSUS));
   const secret = all.filter((t) => t.includes('nessus_linking_key'));
   assert.equal(secret.length, 2, 'the msiexec install and the nessuscli link are the two tasks that carry the key');
   for (const task of secret) {
-    const label = `nessus_agent.yml over SSH: ${nameOf(task)}`;
+    const label = `nessus_agent.yml (Windows): ${nameOf(task)}`;
     assert.match(task, /no_log:\s*true/, label);
     // no_log hides the whole result, so the task cannot report its own failure; a later task reads the exit code, which is safe to print.
     assert.match(task, /failed_when:\s*false/, `${label}: a no_log task must not end the run with nothing to show`);
@@ -499,7 +447,7 @@ test('the Windows-over-SSH tasks that carry the linking key are no_log, and fail
 
 // ---- the install process, on both Windows paths -----------------------------------------------------------------------------------
 
-test('a reboot-pending installer is a success on every Windows path', () => {
+test('a reboot-pending installer is a success', () => {
   for (const [label, play] of WINDOWS_PLAYS) {
     // 1641 ("a reboot was started") and 3010 ("a reboot is needed") both mean the agent is installed.
     assert.match(play, /not in \[0, 1641, 3010\]/, `${label}: the installer check must treat 1641 and 3010 as successes`);
@@ -509,7 +457,7 @@ test('a reboot-pending installer is a success on every Windows path', () => {
   }
 });
 
-test('every Windows install waits for the agent SERVICE, then sets it to automatic and starts it', () => {
+test('a Windows install waits for the agent SERVICE, then sets it to automatic and starts it', () => {
   for (const [label, play] of WINDOWS_PLAYS) {
     const all = tasks(play);
     const wait = all.find((t) => /Wait for the agent service to appear/.test(nameOf(t) || ''));
@@ -523,13 +471,12 @@ test('every Windows install waits for the agent SERVICE, then sets it to automat
     const i = all.indexOf(wait);
     const after = all.slice(i + 1).find((t) => /ansible\.builtin\.fail/.test(t) && /AGENT_ERROR:/.test(t));
     assert.ok(after && /did not appear/.test(after), `${label}: nothing says the service never appeared`);
-    // win_service over SSH, "sc.exe config <name> start= auto" over SMB - the latter is built in the play's vars block.
-    assert.ok(/start_mode:\s*auto/.test(play) || /start= auto/.test(play), `${label}: the service is never set to start automatically`);
-    assert.ok(/state:\s*started/.test(play) || /sc\.exe start/.test(play), `${label}: the service is never started`);
+    assert.match(play, /start_mode:\s*auto/, `${label}: the service is never set to start automatically`);
+    assert.match(play, /state:\s*started/, `${label}: the service is never started`);
   }
 });
 
-test('every Windows install confirms the setup file really arrived before running it', () => {
+test('a Windows install confirms the setup file really arrived before running it', () => {
   for (const [label, play] of WINDOWS_PLAYS) {
     const all = tasks(play);
     const confirm = all.findIndex((t) => /Confirm the setup file arrived/.test(nameOf(t) || ''));
@@ -545,7 +492,7 @@ test('every Windows install confirms the setup file really arrived before runnin
 });
 
 test('ManageEngine refuses to install on a host that still calls itself localhost.localdomain', () => {
-  for (const [label, play] of [['me_agent.yml over SSH', sshPlay(ME)], ['me_agent.yml over SMB', smbPlay(ME)]]) {
+  for (const [label, play] of [['me_agent.yml (Windows play)', windowsPlay(ME)]]) {
     const all = tasks(play);
     const ask = all.findIndex((t) => /Read the name the asset calls itself/.test(nameOf(t) || ''));
     assert.ok(ask >= 0, `${label}: the live name is what counts, not the one on the asset record`);
@@ -568,7 +515,6 @@ test('an install removes only the setup file it copied in, and never the destina
     const all = tasks(play);
     const remove = all.filter((t) => /Remove the setup file from the asset/.test(nameOf(t) || ''));
     assert.equal(remove.length, 1, `${label}: the setup file is removed exactly once`);
-    // Over SSH the task names setup_path; over SMB it runs remove_cmd, which the play builds from setup_path.
     const fromSetupPath = [...varsFrom(play, 'setup_path')];
     assert.ok(fromSetupPath.some((v) => remove[0].includes(v)), `${label}: only the file this run copied in: ${remove[0]}`);
     // The folder is the one set in Install settings and may well hold other things, so nothing may delete it.
@@ -584,7 +530,7 @@ test('an install removes only the setup file it copied in, and never the destina
 });
 
 test('a Windows Installer package installs and links in one call; a setup program is linked with nessuscli', () => {
-  for (const [label, play] of [['nessus_agent.yml over SSH', sshPlay(NESSUS)], ['nessus_agent.yml over SMB', smbPlay(NESSUS)]]) {
+  for (const [label, play] of [['nessus_agent.yml (Windows play)', windowsPlay(NESSUS)]]) {
     const found = play.match(/msiexec\.exe \/i[^\n]*/);
     assert.ok(found, `${label}: no msiexec call`);
     const msi = found[0].replace(/\\"/g, '"');   // the command sits inside a YAML double-quoted scalar
@@ -620,89 +566,6 @@ test('the README warns that the folder an installer is run from must not be writ
   assert.match(section, new RegExp(`${runTimeoutMs() / 60000}-minute cap`), 'and the default it replaces');
 });
 
-test('the SMB plays fit inside the whole-run cap, and no step runs without one', () => {
-  delete process.env.AGENT_RUN_TIMEOUT_MS;
-  const cap = runTimeoutMs() / 1000;
-  for (const [name, text] of PLAYBOOKS) {
-    const play = smbPlay(text);
-    for (const task of tasks(play).filter((t) => /'exec'/.test(t))) {
-      assert.match(task, /'--timeout=\d+'/, `${name}: ${nameOf(task)} runs a command with no time limit`);
-    }
-    const steps = [...play.matchAll(/'--timeout=(\d+)'/g)].map((m) => +m[1]);
-    assert.ok(steps.length >= 4, `${name}: the SMB play has only ${steps.length} timed steps`);
-    const waits = [...play.matchAll(/retries:\s*(\d+)\s*\n\s*delay:\s*(\d+)/g)].map((m) => +m[1] * +m[2]);
-    // Every step is counted, the mutually exclusive .msi and .exe branches included, so this over-states any single run:
-    // passing it is strictly stronger than the real worst case fitting.
-    const budget = [...steps, ...waits].reduce((a, b) => a + b, 0);
-    assert.ok(budget <= cap, `${name}: its steps add up to ${budget}s, more than the ${cap}s the runner allows - raise AGENT_RUN_TIMEOUT_MS's default or shorten a step`);
-    assert.ok(Math.max(...steps) < cap, `${name}: one step alone may not use the whole cap`);
-    // The arithmetic is written above the play, so the next person to change a step can redo it.
-    assert.match(text, /Step budget\./, `${name}: the SMB play must say how its steps add up`);
-  }
-});
-
-test('every network operation of the SMB helper is bounded, so a host that goes quiet fails its own step', () => {
-  // win_deploy.py's own default is 120s per operation. Left alone, a host that accepts the connection and then stops answering
-  // holds every step of the play for minutes, and the whole run ends in the runner's kill instead of a sentence.
-  for (const [name, text] of PLAYBOOKS) {
-    const deployList = smbPlay(text).match(/^\s+deploy:\n((?:\s+(?:- .*|#.*)\n)+)/m);
-    assert.ok(deployList, name + ': the deploy list was not found');
-    const m = deployList[1].match(/- "--timeout=(\d+)"/);
-    assert.ok(m, name + ': the helper is called without --timeout');
-    assert.ok(Number(m[1]) <= 30, name + ': --timeout=' + m[1] + ' is too long to bound a step');
-  }
-});
-
-test('ManageEngine over SMB asks for BOTH service names in one call, so neither is watched for less than the whole minute', () => {
-  // Ansible retries a loop one item at a time: the first name was polled for 30s and the second only after that, so an agent
-  // registering under the first name at second 40 was reported as never having appeared.
-  const play = smbPlay(ME);
-  const wait = tasks(play).find((t) => /Wait for the agent service to appear/.test(nameOf(t) || ''));
-  assert.ok(wait);
-  assert.equal(/^\s+loop:/m.test(wait), false, 'a loop polls one name at a time');
-  assert.match(wait, /'service'\] \+ \(me_windows_services \| map\('regex_replace', '\^', '--name='\) \| list\)/, 'every name is given to the helper at once');
-  assert.ok(Number(wait.match(/retries:\s*(\d+)/)[1]) * Number(wait.match(/delay:\s*(\d+)/)[1]) >= 60, 'a whole minute, as over SSH');
-  // The guard that follows tells a helper that could not run apart from a service that is really absent.
-  const guard = tasks(play).find((t) => /Stop if the agent service did not appear/.test(nameOf(t) || ''));
-  assert.match(guard, /svc_wait\.rc != 0 or not \(svc_wait\.stdout \| from_json\)\.ok or \(svc_wait\.stdout \| from_json\)\.state == 'notfound'/);
-  assert.match(guard, /could not be read on the asset: ' ~ why/, 'a helper that could not run is not blamed on the asset');
-  assert.match(guard, /no agent service appeared on the asset within a minute/);
-});
-
-test('ManageEngine over SMB checks that sc.exe started the service, then waits for it to be Running', () => {
-  const play = smbPlay(ME);
-  const all = tasks(play);
-  const refused = all.find((t) => /Stop if the agent service refused to start/.test(nameOf(t) || ''));
-  assert.ok(refused, 'the Nessus play already checks sc.exe\'s exit code; the ManageEngine play did not');
-  assert.match(refused, /\(svc_started\.stdout \| from_json\)\.rc not in \[0, 1056\]/);
-  const running = all.find((t) => /Wait for the agent service to be running/.test(nameOf(t) || ''));
-  assert.ok(running, 'sc.exe start returns at START_PENDING, so a good install was reported as start_pending');
-  assert.match(running, /\(svc_running\.stdout \| from_json\)\.state == 'running'/);
-  assert.ok(all.indexOf(running) > all.indexOf(refused));
-});
-
-test('what a step could not clean up on the asset is printed whether the run went on or stopped', () => {
-  // The helper puts it in a "cleanup" field. No task read it, so a temporary Windows service left on a customer's server
-  // came back to nobody. An always section runs after a failing guard as well as after the last step.
-  for (const [name, text] of PLAYBOOKS) {
-    const play = smbPlay(text);
-    assert.match(play, /^\s+always:\s*$/m, name + ': no always section');
-    const note = tasks(play).find((t) => /Say what could not be cleaned up on the asset/.test(nameOf(t) || ''));
-    assert.ok(note, name + ': nothing says what was left behind');
-    assert.match(note, /selectattr\('cleanup', 'defined'\)/);
-    assert.match(note, /rejectattr\('cleanup', 'equalto', 'ok'\)/);
-    assert.match(note, /AGENT_CLEANUP: \{\{ left \| join\(' '\) \}\}/);
-    assert.match(note, /when: left \| length > 0/);
-    // Only results that were really registered are read: a step that never ran has no stdout, and ansible's undefined is strict.
-    assert.match(note, /default\(\{\}\)/);
-    assert.match(note, /selectattr\('stdout', 'defined'\) \| selectattr\('rc', 'equalto', 0\)/);
-    // Every exec of the play is among the results it reads.
-    const registered = [...play.matchAll(/argv: "\{\{ deploy \+ \['exec'[^\n]*\n\s+register: (\w+)/g)].map((m) => m[1]).filter((r) => !['ver_after'].includes(r));
-    assert.ok(registered.length >= 3, name + ': found only ' + registered.join(','));
-    for (const r of registered) assert.ok(note.includes(r + ' | default({})'), name + ': the clean-up report of ' + r + ' is never read');
-  }
-});
-
 test('the Nessus Linux report decides "present" from nessuscli answering, as the Windows plays do', () => {
   const linux = playFor(NESSUS, 'linux');
   const report = tasks(linux).find((t) => /Report/.test(nameOf(t) || ''));
@@ -710,72 +573,22 @@ test('the Nessus Linux report decides "present" from nessuscli answering, as the
   assert.equal(/'present' if agent_after\.rc == 0 and/.test(report), false, 'a -v banner that does not parse is not a missing agent');
 });
 
-test('removing a command file from this server cannot abort the play before the guard that explains the failure', () => {
-  const play = smbPlay(NESSUS);
-  for (const title of ['Remove the install command from this server', 'Remove the link command from this server']) {
-    const t = tasks(play).find((x) => nameOf(x) === title);
-    assert.ok(t, title);
-    assert.match(t, /failed_when: false/, title);
-  }
-});
-
 test('a run the runner had to kill says so in a sentence, and names what may be left on the asset', async () => {
   delete process.env.AGENT_RUN_TIMEOUT_MS;
   try {
     stubError = Object.assign(new Error('Command failed: ansible-playbook -i /tmp/x/inventory.ini x.yml -e @/tmp/x/vars.json'), { killed: true, signal: 'SIGTERM', code: null });
-    const r = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, smb: true, asset: WIN });
+    const r = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, asset: WIN });
     assert.equal(r.kind, 'failed');
     assert.match(r.msg, /The run did not finish within 20 minutes and was stopped/);
-    assert.match(r.msg, /may still hold the setup file or a temporary Windows service/);
+    assert.match(r.msg, /may still hold the setup file that the run had not yet removed/);
     assert.match(r.msg, /raise AGENT_RUN_TIMEOUT_MS/);
     assert.equal(/Command failed|ansible-playbook|vars\.json/.test(r.msg), false, 'no command line in the message');
 
     // Overflowing the output buffer also kills the child, but it is a different failure and keeps its own wording.
     stubError = Object.assign(new Error('stdout maxBuffer length exceeded'), { killed: true, code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
-    const o = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, smb: true, asset: WIN });
+    const o = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, asset: WIN });
     assert.equal(/did not finish within/.test(o.msg), false, o.msg);
   } finally { stubError = null; }
-});
-
-test('a folder the run creates is locked to administrators before the installer is copied into it', () => {
-  // A new folder under C:\ inherits "Authenticated Users: Modify", and the installer is run from it as LocalSystem.
-  for (const [name, text] of PLAYBOOKS) {
-    const all = tasks(smbPlay(text));
-    const lock = all.find((t) => nameOf(t) === 'Lock the new destination folder to administrators');
-    assert.ok(lock, name + ': nothing locks the new destination folder');
-    assert.match(lock, /icacls/);
-    assert.match(lock, /\/inheritance:r/, 'inherited permissions are removed, not added to');
-    assert.match(lock, /\*S-1-5-32-544:\(OI\)\(CI\)F/, 'administrators, by SID so it works in any language');
-    assert.match(lock, /\*S-1-5-18:\(OI\)\(CI\)F/, 'and SYSTEM, which runs the installer');
-    assert.match(lock, /when: \(dest_dir\.stdout \| from_json\)\.created/, 'only a folder THIS run created: an existing one is the administrator\'s to secure');
-    assert.match(lock, /'--timeout=\d+'/);
-    const create = all.findIndex((t) => /Create the destination folder/.test(nameOf(t) || ''));
-    const copy = all.findIndex((t) => /Copy the setup file from/.test(nameOf(t) || ''));   // not the block of the same start, which comes first
-    const at = all.indexOf(lock);
-    assert.ok(create < at && at < copy, name + ': the folder is locked after it is made and before the setup file goes in');
-    const say = all.find((t) => nameOf(t) === 'Say so if the new destination folder could not be locked down');
-    assert.ok(say, name + ': a failed lock-down is passed over in silence');
-    assert.match(say, /AGENT_NOTE:/);
-    assert.match(say, /dest_locked is not skipped and/, 'a skipped lock-down has no result to read');
-  }
-});
-
-test('a domain is held to the same rules as the username and password, because the plays put it into --domain=', async () => {
-  for (const domain of ["{{ lookup('pipe','id') }}", '{%x%}', 'CORP; whoami', 'a b', 'x'.repeat(65)]) {
-    capture = null;
-    const r = await runPlaybook({ playbook: 'x.yml', marker: 'X', vars: {}, smb: true, asset: { ...WIN, domain } });
-    assert.equal(r.kind, 'failed', domain);
-    assert.equal(capture, null, 'ansible-playbook must not be started with this domain: ' + domain);
-  }
-  assert.equal((await run({ smb: true, asset: { ...WIN, domain: 'corp.local' } })).vars.win_target_domain, 'corp.local');
-  assert.equal((await run({ smb: true, asset: { ...WIN, domain: '' } })).vars.win_target_domain, '');
-});
-
-test('the README no longer claims the linking key is never written on the asset', () => {
-  const readme = fs.readFileSync(path.resolve(__dirname, '../../README.md'), 'utf8');
-  assert.equal(/never written on the asset at all/.test(readme), false, 'over SMB the key is in the batch file the helper writes into C:\\Windows\\Temp');
-  assert.match(readme, /AGENT_CLEANUP/, 'the clean-up report is said to be in the run log, under the name the play prints');
-  assert.match(readme, /--timeout=20/);
 });
 
 // ---- rendering the report line ---------------------------------------------------------------------------------------------------
@@ -825,28 +638,7 @@ test('a failure of a LOOPED task is read too: the playbook\'s own sentence reach
   assert.equal(failureText('fatal: [target]: FAILED! => {"msg": "first"}\nfailed: [target] (item=x) => {"msg": "AGENT_ERROR: second"}\n'), 'AGENT_ERROR: second');
 });
 
-test('a Verify never runs an elevated command on the asset: the Nessus version is read only by an install', () => {
-  // The read creates a temporary Windows service (a PsExec-style start) - noise on every asset of a Verify, and nothing a read needs.
-  const play = smbPlay(NESSUS);
-  const read = tasks(play).find((t) => nameOf(t) === 'Read the agent version');
-  assert.ok(read, 'the version read is gone');
-  assert.match(read, /when: nessus_mode == 'install' and \(cli_after\.stdout \| from_json\)\.exists/);
-  // What the read could not clean up is still reported.
-  const note = tasks(play).find((t) => nameOf(t) === 'Say what could not be cleaned up after reading the version');
-  assert.ok(note, 'nothing reports what the version read left behind');
-  assert.match(note, /AGENT_CLEANUP: \{\{ left \}\}/);
-  assert.match(note, /\(ver_after\.rc \| default\(1\)\) == 0/);
-  // ManageEngine's Verify has no exec at all: every exec of its play sits inside the block that only an install enters.
-  const me = smbPlay(ME);
-  const open = me.search(/when: me_mode == 'install' and not \(bin_before_found \| bool\)\n\s+block:/);
-  const close = me.search(/^\s+always:\s*$/m);
-  assert.ok(open >= 0 && close > open, 'the install block of the ManageEngine SMB play was not found');
-  const execs = [...me.matchAll(/argv: "\{\{ deploy \+ \['exec'/g)].map((m) => m.index);
-  assert.ok(execs.length >= 5, 'found only ' + execs.length + ' exec calls');
-  for (const at of execs) assert.ok(at > open && at < close, 'an ME exec outside the install block, which a Verify could reach');
-});
-
-test('the two Windows paths report a service in the same words, whichever of them reached the asset', () => {
+test('a service state is reported in the same words however it is spelled', () => {
   const { stateText } = require('../src/services/meAnsibleService');
   for (const [sshWord, smbWord, text] of [['startpending', 'start_pending', 'starting'], ['stoppending', 'stop_pending', 'stopping'], ['pausepending', 'pause_pending', 'pausing'], ['continuepending', 'continue_pending', 'resuming']]) {
     assert.equal(stateText(sshWord), text);
@@ -880,7 +672,8 @@ test('a Linux ManageEngine install refuses a host called localhost.localdomain a
     assert.equal(sentence(g), sentence(all[refuse]), label);
   }
   // tar is best effort: failing to install it must not stop an install the installer may still manage.
-  assert.match(all[tarInstall], /ansible\.builtin\.package/);
+  for (const pm of ['apt-get install -y tar', 'dnf install -y tar', 'yum install -y tar', 'zypper --non-interactive install tar', 'apk add tar']) assert.ok(all[tarInstall].includes(pm), pm);
+  assert.match(all[tarInstall], /ansible\.builtin\.shell/, 'one shell chain over every package manager, because ansible.builtin.package cannot do zypper or apk');
   assert.match(all[tarInstall], /failed_when: false/);
   assert.match(all[tarInstall], /when: tar_before\.rc != 0/);
 });
@@ -894,24 +687,27 @@ test('after a Linux ManageEngine install the service is read until it is active,
   // until is true at once for a Verify and for an asset that already had the agent, so only a fresh install waits.
   assert.match(read, /until: me_mode != 'install' or bin_before\.stat\.exists or \(svc\.stdout \| default\(''\)\) is search\('ActiveState=active'\)/);
   assert.match(read, /failed_when: false/, 'a service that never becomes active must be reported, not abort the play');
+  // Running out of retries marks a task failed whatever failed_when says: only ignore_errors keeps the play going to its Report.
+  assert.match(read, /ignore_errors: true/, 'retries running out must not end the run before the report line');
 });
 
 test('the Linux ManageEngine installer is run silently, and with -c so a session without a terminal does not abort it', () => {
   const { linuxInstallArgs } = me;
-  assert.equal(linuxInstallArgs(''), '--silent -c');
-  assert.equal(linuxInstallArgs('   '), '--silent -c');
-  assert.equal(linuxInstallArgs('--silent'), '--silent -c');
-  assert.equal(linuxInstallArgs('-s -v'), '-s -v -c');
+  // -c goes first, as the reference project puts it ("-c --silent").
+  assert.equal(linuxInstallArgs(''), '-c --silent');
+  assert.equal(linuxInstallArgs('   '), '-c --silent');
+  assert.equal(linuxInstallArgs('--silent'), '-c --silent');
+  assert.equal(linuxInstallArgs('-s -v'), '-c -s -v');
   // -c is not added twice, and a word that merely ends in -c is not mistaken for it.
   assert.equal(linuxInstallArgs('--silent -c'), '--silent -c');
   assert.equal(linuxInstallArgs('-c --silent'), '-c --silent');
-  assert.equal(linuxInstallArgs('x-c'), 'x-c -c');
-  assert.equal(linuxInstallArgs('--cc'), '--cc -c');
+  assert.equal(linuxInstallArgs('x-c'), '-c x-c');
+  assert.equal(linuxInstallArgs('--cc'), '-c --cc');
   // The playbook gets the arguments through the validated variable and puts them after the installer.
   const linux = { os: 'linux', location: 'Burlington' };
-  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '' }, 'install', linux).me_linux_install_args, '--silent -c');
-  assert.equal(me.deployVars(meCfg, 'install', linux).me_linux_install_args, '-s -c', 'what Install settings hold is kept, with -c after it');
-  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '--silent' }, 'install', { os: 'linux', location: 'Burlington' }).me_linux_install_args, '--silent -c');
+  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '' }, 'install', linux).me_linux_install_args, '-c --silent');
+  assert.equal(me.deployVars(meCfg, 'install', linux).me_linux_install_args, '-c -s', 'what Install settings hold is kept, with -c in front of it');
+  assert.equal(me.deployVars({ ...meCfg, linux_install_args: '--silent' }, 'install', { os: 'linux', location: 'Burlington' }).me_linux_install_args, '-c --silent');
   assert.equal(me.deployVars({ ...meCfg, linux_install_args: '-c' }, 'install', { os: 'linux', location: 'Burlington' }).me_linux_install_args, '-c');
   // What is saved is still checked first: an unsafe character never reaches the play, whatever is added to it.
   assert.throws(() => me.deployVars({ ...meCfg, linux_install_args: '--silent; reboot' }, 'install', { os: 'linux', location: 'Burlington' }), /unsupported characters/);
@@ -927,7 +723,7 @@ test('a Linux Nessus install refuses CentOS before anything is downloaded', () =
   const curl = all.findIndex((t) => nameOf(t) === 'Look for curl');
   const run = all.findIndex((t) => nameOf(t) === "Run Tenable's install command");
   assert.ok(guard >= 0 && curl > guard && run > curl, 'the CentOS guard must come before curl is looked for and before Tenable runs');
-  assert.match(all[guard], /AGENT_ERROR: CentOS is not a supported system for the Nessus Agent/);
+  assert.match(all[guard], /AGENT_ERROR: Tenable's agent installer does not support CentOS/);
   assert.match(all[guard], /when: \(ansible_distribution \| default\(''\) \| lower\) == 'centos'/);
   assert.match(playFor(NESSUS, 'linux'), /gather_facts: true/, 'the guard reads ansible_distribution, which needs the facts');
 });
@@ -950,6 +746,11 @@ test('a Linux Nessus install that fails on curl error 60 refreshes the CA certif
   assert.match(all[again], /no_log:\s*true/);
   assert.match(all[again], /stdin: 'header = "X-Key: \{\{ nessus_linking_key \}\}"'/);
   assert.match(all[again], /when: ca_refresh is defined and ca_refresh is not skipped/);
+  // The page is told the certificates were refreshed, so a success after a retry is not a mystery.
+  const note = all.find((t) => nameOf(t) === 'Say that the CA certificates were refreshed');
+  assert.ok(note, 'nothing says the CA certificates were refreshed');
+  assert.match(note, /AGENT_NOTE:/);
+  assert.match(note, /when: ca_refresh is defined and ca_refresh is not skipped/);
   // The key is never an argument of either run.
   for (const i of [first, again]) assert.equal(/--key|NESSUS_KEY|-H /.test(all[i]), false);
   // The decision uses the second run when there was one.
@@ -962,4 +763,16 @@ test('the README describes the Linux steps taken from the reference project', ()
   for (const phrase of ['localhost.localdomain', 'tar', '--silent', 'CentOS', 'ca-certificates']) assert.ok(readme.includes(phrase), 'README does not mention ' + phrase);
   assert.match(readme, /Linux ManageEngine install/);
   assert.match(readme, /Linux Nessus install/);
+});
+
+test('a Linux ManageEngine installer that fails says so, with the end of its own output, instead of "non-zero return code"', () => {
+  const all = tasks(playFor(ME, 'linux'));
+  const run = all.findIndex((t) => /Run the installer/.test(nameOf(t) || ''));
+  const guard = all.findIndex((t) => nameOf(t) === 'Stop if the installer failed');
+  assert.ok(run >= 0 && guard === run + 1, 'the guard must be the very next task after the installer');
+  assert.match(all[run], /register: installed/);
+  assert.match(all[run], /failed_when: false/, 'the installer task itself must not end the run: the guard explains it');
+  assert.match(all[guard], /when: \(installed\.rc \| default\(1\)\) != 0/);
+  assert.match(all[guard], /AGENT_ERROR: The ManageEngine installer failed on the asset \(exit code/);
+  assert.match(all[guard], /out\[-200:\]/, 'the tail of the installer output, which is what says why it stopped');
 });

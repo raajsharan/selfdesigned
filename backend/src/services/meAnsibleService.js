@@ -13,14 +13,14 @@ const ARGS = /^[A-Za-z0-9 _./:=\\-]{0,100}$/;
  */
 const linuxInstallArgs = (raw) => {
   const args = String(raw || '').trim() || '--silent';
-  return /(^|\s)-c(\s|$)/.test(args) ? args : `${args} -c`;
+  return /(^|\s)-c(\s|$)/.test(args) ? args : `-c ${args}`;
 };
 
 // What verification looks at, on each OS: the agent binary and the agent service. The Windows agent has shipped under two
 // names - the original build and the newer one register a different service and install to a different folder, and a host has
 // one or the other - so every candidate is sent to the playbook, which checks each and says which one it found, as its
 // position in these lists. The newer build's executable name is not fixed, so its path is a wildcard: PowerShell expands it
-// through Test-Path, and over SMB it is the search pattern the host itself matches names against.
+// through Test-Path.
 const ME_DIR = 'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent';
 const CHECK = {
   linux: { binaries: ['/usr/local/manageengine/uems_agent/bin/dcservice'], services: ['dcservice.service'] },
@@ -31,7 +31,7 @@ const CHECK = {
 };
 /** The candidate the playbook found, by its position in the list it was given; the first when it named none (Linux has one of each). */
 const at = (list, idx) => list[Number(idx)] || list[0];
-// The two Windows paths name a state differently (PowerShell says "startpending", the SMB helper "start_pending"): read both alike.
+// A state can be spelled "startpending" or "start_pending": read both alike.
 const STATE_TEXT = { running: 'running', stopped: 'stopped', failed: 'failed', notfound: 'not found', paused: 'paused', startpending: 'starting', stoppending: 'stopping', pausepending: 'pausing', continuepending: 'resuming' };
 const stateText = (s) => STATE_TEXT[String(s || '').replace(/_/g, '').toLowerCase()] || s;
 
