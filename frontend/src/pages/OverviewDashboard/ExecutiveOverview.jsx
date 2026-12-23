@@ -62,14 +62,17 @@ function Alerts({ d }) {
       {alerts.length === 0 ? (
         <Empty image={<CheckCircleOutlined style={{ fontSize: 32, color: '#52c41a' }} />} description="Every discovery server is healthy" style={{ padding: '16px 0' }} />
       ) : (
-        <List size="small" dataSource={alerts} renderItem={(a) => (
-          <List.Item>
-            <List.Item.Meta
-              avatar={a.auth ? <KeyOutlined style={{ color: '#faad14' }} /> : <DisconnectOutlined style={{ color: '#ff4d4f' }} />}
-              title={<Space size={6} wrap><Tag color={PLATFORM_COLOR[a.platform]}>{a.label}</Tag><Typography.Text strong>{a.server}</Typography.Text>{a.auth && <Tag color="warning">Credential error</Tag>}</Space>}
-              description={<Tooltip title={a.error}><Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 12 }} ellipsis={{ rows: 2 }}>{a.host}: {a.error}</Typography.Paragraph></Tooltip>} />
-          </List.Item>
-        )} />
+        // up to 50 servers can be listed: the list keeps a fixed height and scrolls inside the card; tabIndex lets the keyboard scroll it too
+        <div className="ov-scroll" tabIndex={0} role="region" aria-label={`Discovery servers that failed their last discovery: ${alerts.length}`}>
+          <List size="small" dataSource={alerts} renderItem={(a) => (
+            <List.Item>
+              <List.Item.Meta
+                avatar={a.auth ? <KeyOutlined style={{ color: '#faad14' }} /> : <DisconnectOutlined style={{ color: '#ff4d4f' }} />}
+                title={<Space size={6} wrap><Tag color={PLATFORM_COLOR[a.platform]}>{a.label}</Tag><Typography.Text strong>{a.server}</Typography.Text>{a.auth && <Tag color="warning">Credential error</Tag>}</Space>}
+                description={<Tooltip title={a.error}><Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 12 }} ellipsis={{ rows: 2 }}>{a.host}: {a.error}</Typography.Paragraph></Tooltip>} />
+            </List.Item>
+          )} />
+        </div>
       )}
     </Card>
   );

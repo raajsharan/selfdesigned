@@ -8,6 +8,9 @@
 .ov-lift:hover { transform: translateY(-3px); box-shadow: 0 8px 20px rgba(0, 0, 0, .09); }
 :root[data-theme='dark'] .ov-lift:hover { box-shadow: 0 8px 20px rgba(0, 0, 0, .45); }
 .ov-row { transition: background .15s ease; }
+/* A list that can grow long (the Discovery Alerts hold up to 50 servers) keeps a fixed height and scrolls inside its card instead of stretching the page. */
+.ov-scroll { max-height: 360px; overflow-y: auto; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--border-2) transparent; }
+.ov-scroll:focus-visible { outline: 2px solid #2F6FED; outline-offset: 2px; border-radius: 4px; }
 .ov-minibar-fill { transition: width .6s cubic-bezier(.22, 1, .36, 1); }
 @media (prefers-reduced-motion: reduce) {
   .ov-card { animation: none; }
