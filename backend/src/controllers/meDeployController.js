@@ -5,6 +5,7 @@ const { audit } = require('../services/auditService');
 const { runAsset, installBlock, stateText } = require('../services/meAnsibleService');
 const { windowsDir, linuxDir } = require('../services/ansibleRunner');
 const agentJobs = require('../services/agentJobs');
+const meState = require('../services/meAgentState');
 const inst = require('../services/meInstallerService');
 const { bad } = require('../utils/httpError');
 const crypto = require('crypto');
@@ -100,13 +101,15 @@ exports.putConfig = async (req, res) => {
 };
 
 const done = (r) => r.kind === 'present' || r.kind === 'missing';
-const save = (t, r) => db.query(
+const storeCheck = (t, r) => db.query(
   done(r)
     ? `INSERT INTO me_agent_status (source, asset_id, installed, last_checked_at, check_error) VALUES ($1,$2,$3, now(), NULL)
        ON CONFLICT (source, asset_id) DO UPDATE SET installed = EXCLUDED.installed, last_checked_at = now(), check_error = NULL`
     : `INSERT INTO me_agent_status (source, asset_id, installed, last_checked_at, check_error) VALUES ($1,$2,FALSE, now(), $3)
        ON CONFLICT (source, asset_id) DO UPDATE SET last_checked_at = now(), check_error = EXCLUDED.check_error`,
   done(r) ? [t.source, t.id, r.kind === 'present'] : [t.source, t.id, String(r.kind === 'login_failed' ? 'Login failed' : r.msg).slice(0, 300)]);
+/** Stores the install / verify result, then refreshes the "ManageEngine Agent" field of that one record (in the background: it never delays or fails the job). */
+const save = async (t, r) => { await storeCheck(t, r); meState.refresh({ pageSlug: t.source, assetIds: [t.id], trigger: 'install-check' }); };
 
 const jobs = agentJobs({
   kind: 'me',
@@ -128,4 +131,4 @@ const jobs = agentJobs({
     install: { running: 'Copying the setup files, then installing the agent', present: () => 'Installed: binary found and service running', missing: (_, d) => (d ? `The installer ran but the binary was not found; service ${stateText(d.service.state)}` : 'The installer ran but no agent was found afterwards') },
   },
 });
-Object.assign(exports, { preview: jobs.preview, startJob: jobs.startJob, getJob: jobs.getJob, jobLog: jobs.jobLog });
+Object.assign(exports, { preview: jobs.preview, startJob: jobs.startJob, getJob: jobs.getJob, jobLog: jobs.jobLog, saveResult: save });

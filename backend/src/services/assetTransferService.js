@@ -12,7 +12,7 @@
 const db = require('../config/db');
 const { pageKey } = require('../config/pages');
 const { bad, forbidden } = require('../utils/httpError');
-const { getPageBySlug, promote, ROLE_COLUMNS, KEY_RE } = require('./pageService');
+const { getPageBySlug, promote, ROLE_COLUMNS, KEY_RE, isSystemField } = require('./pageService');
 const { getRange, formatTag, validateTag } = require('./tagRangeService');
 const registerDiscovery = require('./discoveryRegistrationService');
 const { engine } = require('../controllers/recordController');
@@ -21,7 +21,7 @@ const MAX_IDS = 1000;
 const COLS = Object.values(ROLE_COLUMNS);
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const isEmpty = (v) => v === undefined || v === null || v === '';
-const stored = (f) => f.type !== 'hostname_suggest';                       // computed on the form, never stored
+const stored = (f) => f.type !== 'hostname_suggest' && !isSystemField(f);  // computed on the form, never stored; and a system field (the ManageEngine agent state) is not mapped: its value simply stays in the record's data
 const fieldsOf = (page) => ((page.config && page.config.fields) || []).filter(stored);
 const recName = (r) => r.vm_name || r.hostname || r.ip_address || `#${r.id}`;
 const jsonEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -464,6 +464,7 @@ async function commit(req, body) {
     }
   }
   const discovery = await keepDiscovery(req, F, T, done);
+  if (moved.length) require('./meAgentState').refresh({ pageId: T.id, assetIds: moved, trigger: 'transfer' });   // its "ManageEngine Agent" word depends on the page it is on now
   // One entry for the whole transfer: from, to, counts and the record ids. No values and no secrets.
   try {
     await db.query('INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details, ip) VALUES ($1,$2,$3,$4,$5,$6,$7)',

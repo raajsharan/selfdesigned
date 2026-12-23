@@ -4,6 +4,9 @@ import api from '../../api/client';
 import { ApartmentOutlined, AppstoreOutlined, BarcodeOutlined, CalendarOutlined, CheckCircleOutlined, CheckOutlined, DesktopOutlined, EditOutlined, EnvironmentOutlined, GlobalOutlined,
   KeyOutlined, LaptopOutlined, NumberOutlined, TagOutlined, ToolOutlined, UnorderedListOutlined, UserOutlined } from '@ant-design/icons';
 
+/** Colour of the ManageEngine agent state words ME Status shows (green = an agent is there, red = needs action, orange = a check failed, grey = not known / not applicable). */
+export const agentTone = (v) => ({ Healthy: 'green', Installed: 'green', Down: 'red', 'Not installed': 'red', 'Check failed': 'orange' })[String(v)] || 'grey';
+
 /** Mirrors the server's rule so conditional fields appear and disappear instantly. */
 export function isVisible(f, values) {
   if (!f.showIf) return true;
@@ -82,6 +85,13 @@ export default function FormFields({ config, dropdowns = {}, form, disabled = fa
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${s.columns || 1}, minmax(0, 1fr))`, gap: '0 16px' }}>
             {s.items.map((it) => {
               const f = fields[it.key]; if (!f) return null;
+              if (f.system) return (   // a system field (the ManageEngine agent state): shown read-only, filled in by the server, never part of the form values that are saved
+                <Form.Item key={f.key} noStyle shouldUpdate>
+                  {() => (
+                    <div style={{ gridColumn: `span ${Math.min(it.span || 1, s.columns || 1)}` }}>
+                      <Form.Item label={f.label} extra={f.hint}><Pill f={f}><Input value={form.getFieldValue(f.key) ?? ''} placeholder="Filled in automatically" readOnly variant="filled" style={{ color: 'var(--text)', cursor: 'default' }} /></Pill></Form.Item>
+                    </div>)}
+                </Form.Item>);
               if (f.type === 'hostname_suggest') return (
                 <Form.Item key={f.key} noStyle shouldUpdate>
                   {() => (isVisible(f, form.getFieldsValue(true)) ? <div style={{ gridColumn: `span ${Math.min(it.span || 2, s.columns || 1)}` }}>
@@ -135,7 +145,7 @@ export function toPayload(config, values) {
   const out = {};
   const placed = new Set((config.form?.sections || []).flatMap((s) => s.items.map((i) => i.key)));
   for (const f of config.fields || []) {
-    if (!placed.has(f.key)) continue;
+    if (!placed.has(f.key) || f.system) continue;   // a system field is read-only: it is never sent
     let v = values[f.key];
     if (f.type === 'password') { if (typeof v === 'string' && v !== '') out[f.key] = v; continue; }
     if (f.type === 'date') v = v ? v.format('YYYY-MM-DD') : null;

@@ -3,15 +3,15 @@ const { getSetting, setSetting } = require('./settingsService');
 
 /**
  * Minimal in-process scheduler: wakes every minute and runs `run()` when enabled and due.
- * Settings (key `<name>_scheduler`): { enabled, interval_minutes, last_run }.
+ * Settings (key `<name>_scheduler`): { enabled, interval_minutes, last_run }. `defaults` = what applies until an administrator saves settings: off, every 6 hours, unless the job says otherwise.
  */
-function makeScheduler(name, run) {
+function makeScheduler(name, run, defaults = { enabled: false, interval_minutes: 360, last_run: null }) {
   const key = `${name}_scheduler`;
   let timer = null; let running = false;
   const tick = async () => {
     if (running) return;
     try {
-      const s = await getSetting(key, { enabled: false, interval_minutes: 360, last_run: null });
+      const s = await getSetting(key, defaults);
       if (!s.enabled) return;
       if (s.last_run && Date.now() - new Date(s.last_run).getTime() < s.interval_minutes * 60000) return;
       running = true;
@@ -22,9 +22,10 @@ function makeScheduler(name, run) {
   return {
     start() { if (!timer) { timer = setInterval(tick, 60000); timer.unref(); } },
     stop() { clearInterval(timer); timer = null; },
-    getSettings: () => getSetting(key, { enabled: false, interval_minutes: 360, last_run: null }),
+    tick,   // one wake-up: runs the job when enabled and due (the timer calls this every minute; the tests call it directly)
+    getSettings: () => getSetting(key, defaults),
     saveSettings: async (b) => {
-      const cur = await getSetting(key, { enabled: false, interval_minutes: 360, last_run: null });
+      const cur = await getSetting(key, defaults);
       return setSetting(key, { ...cur, enabled: !!b.enabled, interval_minutes: Math.min(10080, Math.max(15, parseInt(b.interval_minutes, 10) || cur.interval_minutes)) });
     },
   };

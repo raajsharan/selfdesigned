@@ -349,7 +349,7 @@ test('describe: the source list per role; every source is gated by its own page'
   const d = (await RB(S.su, 'describe', { sources: [S.kA] })).json;
   const f = Object.fromEntries(d.fields.map((x) => [x.key, x]));
   assert.deepEqual(d.sources, [{ key: S.kA, label: S.tA }]);
-  assert.deepEqual(Object.keys(f), ['name', 'ip', 'status', 'department', 'f_cost', 'f_bought', 'f_active', 'f_notes', 'created_at', 'updated_at', 'record_state', '_source']);
+  assert.deepEqual(Object.keys(f), ['name', 'ip', 'status', 'department', 'f_cost', 'f_bought', 'f_active', 'f_notes', 'f_me_agent_status', 'created_at', 'updated_at', 'record_state', '_source']);   // f_me_agent_status: the read-only ManageEngine Agent field every records page carries
   assert.equal(f.name.label, 'Machine Name'); assert.equal(f.f_cost.type, 'number'); assert.equal(f.f_bought.type, 'date'); assert.equal(f.f_active.type, 'boolean'); assert.equal(f.created_at.type, 'datetime');
   assert.ok(f.f_cost.aggregatable && f.f_bought.aggregatable && !f.name.aggregatable && f.created_at.aggregatable && !f.f_active.aggregatable);
   assert.ok(Object.values(f).every((x) => x.groupable === true && Array.isArray(x.inSources) && x.partial === false));

@@ -10,7 +10,7 @@ import useServerTable from '../../components/useServerTable';
 import RecordForm from './RecordForm';
 import RecordView from './RecordView';
 import ImportModal from './ImportModal';
-import { optionsOf } from './FormFields';
+import { agentTone, optionsOf } from './FormFields';
 
 const META = { _created_at: { title: 'Created', get: (r) => r.created_at }, _updated_at: { title: 'Updated', get: (r) => r.updated_at } };
 const statusColor = (v) => (/inactive|retired|off/i.test(v) ? 'default' : /active|online|running/i.test(v) ? 'green' : /maint|pending/i.test(v) ? 'orange' : /fail|down|error/i.test(v) ? 'red' : 'blue');
@@ -75,6 +75,7 @@ export default function RecordsPage({ page }) {
           if (meta) return dayjs(v).format('D MMM YYYY HH:mm');
           if (v === undefined || v === null || v === '') return <span style={{ color: 'var(--faint)' }}>-</span>;
           if (c.key === nameKey || f?.role === 'ip' || (f?.type === 'ip' && !roleField('ip'))) return <a className="rec-link" onClick={() => setView(r)}>{String(v)}</a>;
+          if (f.system) { const tone = agentTone(v); return <Tag color={tone === 'grey' ? 'default' : tone}>{String(v)}</Tag>; }   // the ManageEngine agent state, as ME Status words it
           if (f.type === 'boolean') return v ? 'Yes' : 'No';
           if (f.type === 'date') return dayjs(v).format('D MMM YYYY');
           if (f.role === 'status') return <Tag color={statusColor(String(v))}>{v}</Tag>;
@@ -105,7 +106,9 @@ export default function RecordsPage({ page }) {
     catch (e) { message.error(errMsg(e)); }
   };
   const closeView = () => { setView(null); if (sp.get('record')) { sp.delete('record'); setSp(sp, { replace: true }); } };
-  const hasLayout = cfg.fields.length > 0 && (cfg.table?.columns || []).length > 0 && (cfg.form?.sections || []).length > 0;
+  // The system fields are on every page from the start, so a page is finished only when its OWN fields have a form and a table.
+  const own = (k) => !fields[k]?.system;
+  const hasLayout = cfg.fields.some((f) => !f.system) && (cfg.table?.columns || []).some((c) => own(c.key)) && (cfg.form?.sections || []).some((s) => s.items.some((i) => own(i.key)));
 
   return (
     <div className="page">

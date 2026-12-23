@@ -38,9 +38,11 @@ export default function PageDesigner() {
   const warnings = useMemo(() => {
     if (!draft || draft.kind !== 'records') return [];
     const c = draft.config; const w = [];
-    if (!c.fields.length) w.push('Add at least one field.');
-    else if (!c.form.sections.some((s) => s.items.length)) w.push('Place fields on the form (Form tab) so records can be created.');
-    if (c.fields.length && !c.table.columns.length) w.push('Add at least one column to the table (Table tab) so records can be listed.');
+    // The system fields (the ManageEngine agent state) are on every page: they do not count as the page's own fields, form items or columns.
+    const sys = new Set(c.fields.filter((f) => f.system).map((f) => f.key)); const own = c.fields.filter((f) => !f.system);
+    if (!own.length) w.push('Add at least one field.');
+    else if (!c.form.sections.some((s) => s.items.some((i) => !sys.has(i.key)))) w.push('Place fields on the form (Form tab) so records can be created.');
+    if (own.length && !c.table.columns.some((col) => !sys.has(col.key))) w.push('Add at least one column to the table (Table tab) so records can be listed.');
     return w;
   }, [draft]);
 

@@ -84,7 +84,8 @@ const E_FIELDS = (extra = []) => [
   { key: 'os', label: 'OS Type', type: 'select', role: 'os', options: ['Windows', 'Hyper-V', 'Linux'] }, ...extra];
 
 const mk = async (slug, data, token = S.su) => { const r = await api('POST', `/p/${slug}/records`, { token, body: { data } }); assert.equal(r.status, 201, r.text); return Number(r.json.id); };
-const rowOf = (id) => q1('SELECT r.*, p.slug FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id WHERE r.id = $1', [id]);
+// me_agent_status is the read-only ManageEngine Agent field: the automatic sync writes it into data at moments no test controls, so a before/after comparison leaves it out
+const rowOf = async (id) => { const r = await q1('SELECT r.*, p.slug FROM inventory_records r JOIN inventory_pages p ON p.id = r.page_id WHERE r.id = $1', [id]); if (r && r.data && 'me_agent_status' in r.data) { const { me_agent_status: _sys, ...rest } = r.data; r.data = rest; } return r; };
 const PROMOTED = ['vm_name', 'hostname', 'ip_address', 'mac_address', 'asset_tag', 'server_status', 'os_type', 'department', 'location', 'asset_owner', 'patching_type', 'last_patched_at'];
 const leaks = (text, label) => { assert.ok(!text.includes(SENT), `${label}: a password value is in the answer`); assert.ok(!/"v1:[A-Za-z0-9+/=]{20,}/.test(text), `${label}: ciphertext is in the answer`); };
 

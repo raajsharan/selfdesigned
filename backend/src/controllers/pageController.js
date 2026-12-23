@@ -47,7 +47,8 @@ exports.get = async (req, res) => {
 exports.create = async (req, res) => {
   const id = svc.validateIdentity(req.body);
   const kind = req.body.kind === 'view' ? 'view' : 'records';
-  const config = await svc.cleanConfig(kind, req.body.config || {});
+  let config = await svc.cleanConfig(kind, req.body.config || {});
+  if (kind === 'records') config = svc.withSystemFields(config);   // every new records page gets the system fields (the ManageEngine agent state) at once
   const { rows: mx } = await db.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM inventory_pages');
   const { rows } = await db.query(
     'INSERT INTO inventory_pages (slug, title, kind, icon, description, config, sort_order, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
@@ -67,7 +68,8 @@ exports.update = async (req, res) => {
   if (req.body.slug && req.body.slug !== page.slug) throw bad('A page address cannot be changed after it is created');
   if (req.body.kind && req.body.kind !== page.kind) throw bad('A page cannot change between records and view');
   const id = svc.validateIdentity({ slug: page.slug, title: req.body.title ?? page.title, icon: req.body.icon ?? page.icon });
-  const config = req.body.config ? await svc.cleanConfig(page.kind, req.body.config, page.id) : page.config;
+  let config = req.body.config ? await svc.cleanConfig(page.kind, req.body.config, page.id) : page.config;
+  if (req.body.config && page.kind === 'records') config = svc.markRemovedSystemFields(page.config, config);   // a system field the administrator took out stays out
   const { rows } = await db.query(
     'UPDATE inventory_pages SET title = $1, icon = $2, description = $3, config = $4, updated_at = now() WHERE id = $5 RETURNING *',
     [id.title, id.icon, req.body.description !== undefined ? svc.str(req.body.description, 500) || null : page.description, JSON.stringify(config), page.id]);
@@ -91,7 +93,8 @@ exports.duplicate = async (req, res) => {
   const { rows: cur } = await db.query('SELECT * FROM inventory_pages WHERE id = $1', [req.params.id]);
   if (!cur[0]) throw notFound('Page not found');
   const id = svc.validateIdentity({ slug: req.body.slug, title: req.body.title, icon: cur[0].icon });
-  const config = await svc.cleanConfig(cur[0].kind, cur[0].config);       // layout only: records are not copied
+  let config = await svc.cleanConfig(cur[0].kind, cur[0].config);       // layout only: records are not copied
+  if (cur[0].kind === 'records') config = svc.markRemovedSystemFields(cur[0].config, config);   // a field removed from the original stays removed on the copy
   const { rows: mx } = await db.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM inventory_pages');
   const { rows } = await db.query('INSERT INTO inventory_pages (slug, title, kind, icon, description, config, sort_order, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
     [id.slug, id.title, cur[0].kind, id.icon, cur[0].description, JSON.stringify(config), mx[0].n, req.user.id]);

@@ -87,6 +87,9 @@ async function ensureSchema() {
     await require('../services/weeklyStatus').seedDefaultSections();
     await setSetting('seeded_weekly_status_sections', { done: true });
   }
+  // The system fields (the ManageEngine agent state) go on every records page that lacks them, except where an administrator removed one on purpose (marked on the page).
+  try { const n = await require('../services/pageService').ensureSystemFields(); if (n) console.log(`[schema] system fields added to ${n} page(s)`); }
+  catch (e) { console.warn(`[schema] system fields not added: ${e.message}`); }
   console.log('[schema] up to date');
 }
 module.exports = ensureSchema;

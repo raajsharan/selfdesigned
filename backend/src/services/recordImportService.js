@@ -18,6 +18,7 @@ const { ROLE_LABELS, promote, roleKeys } = require('./pageService');
 const { validateTag } = require('./tagRangeService');
 const registerDiscovery = require('./discoveryRegistrationService');
 const { audit } = require('./auditService');
+const meAgent = require('./meAgentState');
 const { bad } = require('../utils/httpError');
 const { engine } = require('../controllers/recordController');
 
@@ -526,6 +527,7 @@ async function commit(req, page, buf, filename, { mapping: given, rows: wanted }
     try { const d = await registerDiscovery.sync(req, page, s.row, s.typed, s.before); if (d && (d.action === 'created' || d.action === 'updated')) discovery++; }
     catch (err) { console.warn(`[record-import] discovery registration of ${s.row && s.row.id} failed: ${err.message}`); }
   }
+  if (saved.length && (page.config.fields || []).some((f) => f.key === meAgent.FIELD)) meAgent.refresh({ pageId: page.id, assetIds: saved.map((s) => s.row.id), trigger: 'record-save' });   // the "ManageEngine Agent" field of the saved records, in the background
   failures.sort((a, b) => a.row - b.row);
   audit(req, 'import', `page:${page.slug}`, null, { source: 'import-records', file: String(filename).slice(0, 120), created, updated, skipped: failures.length, passwords });   // counts only: no value, no password
   return { requested: scope.size, created, updated, skipped: failures.length, failures, passwords, discovery };

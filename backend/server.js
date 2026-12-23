@@ -70,6 +70,7 @@ const PORT = parseInt(process.env.PORT, 10) || 4000;
   require('./src/services/proxmoxSchedulerService').start();
   require('./src/services/hypervSchedulerService').start();
   require('./src/services/ecGroupService').scheduler.start();
+  require('./src/services/meAgentState').start();   // keeps the "ManageEngine Agent" field of every record current (on by default, every 30 minutes, and once shortly after start-up)
   require('./src/services/backupService').startScheduler();
   require('./src/services/discoveryRegistrationService').startAutoRegister();
   require('./src/services/weeklyStatus').startScheduler();   // saves the Weekly Status Report every week (settings: Weekly Report > Update Weekly Status)

@@ -5,7 +5,7 @@ import { CheckOutlined, CloseOutlined, CloudServerOutlined, CopyOutlined, Delete
 import dayjs from 'dayjs';
 import api, { errMsg } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
-import { isVisible } from './FormFields';
+import { agentTone, isVisible } from './FormFields';
 
 const STATUS_TONE = { alive: 'green', active: 'green', online: 'green', running: 'green', 'powered off': 'orange', inactive: 'orange', maintenance: 'orange', 'not alive': 'red', failed: 'red', down: 'red' };
 const tone = (v) => STATUS_TONE[String(v).toLowerCase()] || 'blue';
@@ -58,6 +58,7 @@ export default function RecordView({ page, record, open, onClose, onEdit, onDeco
       </span>);
     }
     const v = d[f.key];
+    if (f.system) return <Chip tone={agentTone(v)} dot>{String(v)}</Chip>;   // the ManageEngine agent state
     if (f.type === 'boolean') return v ? <Chip tone="green" icon={<CheckOutlined />}>Yes</Chip> : <Chip tone="grey">No</Chip>;
     if (f.type === 'date') return dayjs(v).format('D MMM YYYY');
     if (f.role === 'status') return <Chip tone={tone(v)} dot>{String(v)}</Chip>;

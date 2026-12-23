@@ -17,6 +17,17 @@ const RESERVED = new Set(['constructor', 'prototype', '__proto__', 'hasownproper
 const ICONS = ['database', 'cloud', 'global', 'hdd', 'cluster', 'tool', 'appstore', 'team', 'safety', 'laptop', 'cloudserver', 'apartment', 'wifi', 'printer', 'api', 'folder', 'tag', 'bank', 'bug', 'star'];
 const META_COLUMNS = ['_created_at', '_updated_at', '_page'];
 
+// System fields: defined by the program, filled in by it, never typed by a user. A page gets each one automatically (when it is created, and once for every page that
+// already exists), shown read-only in the list and the record view. The field is recognised by its KEY, so an old layout, a library copy or a hand-made request can
+// never turn it back into a field users can edit. Today: the ManageEngine agent state of the record, the very word ME Status shows (services/meAgentState.js).
+const ME_AGENT_FIELD = 'me_agent_status';
+const SYSTEM_FIELDS = {
+  [ME_AGENT_FIELD]: { label: 'ManageEngine Agent', hint: 'Filled in automatically from Endpoint Central and the install checks: the same state as ME Status. Read-only.' },
+};
+const SYSTEM_SECTION_ID = 'sys-agents';
+const isSystemKey = (k) => Object.prototype.hasOwnProperty.call(SYSTEM_FIELDS, k);
+const isSystemField = (f) => !!f && isSystemKey(f.key);
+
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 const intIn = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
@@ -30,6 +41,11 @@ function cleanFields(list) {
     if (!KEY_RE.test(key) || RESERVED.has(key)) throw bad(`Field key "${key}" must be lower-case letters, digits or underscores, starting with a letter`);
     if (keys.has(key)) throw bad(`Duplicate field key "${key}"`);
     keys.add(key);
+    if (isSystemKey(key)) {   // a fixed shape: read-only text with no meaning, never required or unique, always shown. Only the label and the help text may be changed.
+      const sys = SYSTEM_FIELDS[key];
+      out.push({ key, label: str(f.label || sys.label, 64), type: 'text', system: true, hint: str(f.hint || sys.hint, 200) });
+      continue;
+    }
     const type = FIELD_TYPES.includes(f.type) ? f.type : 'text';
     const field = { key, label: str(f.label || key, 64), type };
     if (f.role) {
@@ -123,6 +139,52 @@ async function cleanConfig(kind, config = {}, selfId = null) {
     pageSize: [10, 25, 50, 100, 200].includes(Number(config.pageSize)) ? Number(config.pageSize) : 25 };
 }
 
+/**
+ * The page config with every system field it lacks, on the field list, in a section of its own on the form (so the record view shows it) and at the end of the table.
+ * `removed` = the keys an administrator took off this page on purpose: those are not added back. Pure: returns the same object when there is nothing to add.
+ */
+function withSystemFields(config, removed = []) {
+  const cfg = config || {}; const fields = Array.isArray(cfg.fields) ? cfg.fields : [];
+  const skip = new Set(removed);
+  const missing = Object.keys(SYSTEM_FIELDS).filter((k) => !skip.has(k) && !fields.some((f) => f && f.key === k));
+  if (!missing.length || fields.length + missing.length > 200) return config;
+  const added = missing.map((key) => ({ key, label: SYSTEM_FIELDS[key].label, type: 'text', system: true, hint: SYSTEM_FIELDS[key].hint }));
+  const sections = (cfg.form && Array.isArray(cfg.form.sections) ? cfg.form.sections : []).map((s) => ({ ...s, items: [...(s.items || [])] }));
+  let sec = sections.find((s) => s.id === SYSTEM_SECTION_ID);
+  if (!sec) { sec = { id: SYSTEM_SECTION_ID, title: 'Agents', columns: 2, items: [] }; sections.push(sec); }
+  for (const f of added) sec.items.push({ key: f.key, span: 1 });
+  const table = cfg.table || {}; const filters = Array.isArray(table.filters) ? [...table.filters] : [];
+  for (const f of added) if (filters.length < 8) filters.push(f.key);   // a list filter too, where the table has room (a page has at most 8)
+  return { ...cfg, fields: [...fields, ...added], form: { ...(cfg.form || {}), sections },
+    table: { pageSize: 25, sort: { key: '_updated_at', order: 'desc' }, ...table, filters, columns: [...(Array.isArray(table.columns) ? table.columns : []), ...added.map((f) => ({ key: f.key }))] } };
+}
+
+/**
+ * Remembers on the page which system fields an administrator took out of it, so the start-up step does not add them back. Computed on the SERVER from the stored config
+ * and the one being saved (a marker sent by a client is ignored): a field that was there and is gone is "removed"; a field that is there again is not.
+ */
+function markRemovedSystemFields(oldConfig, newConfig) {
+  const removed = new Set(Array.isArray(oldConfig && oldConfig.removed_system_fields) ? oldConfig.removed_system_fields : []);
+  const had = new Set(((oldConfig && oldConfig.fields) || []).map((f) => f.key)); const has = new Set((newConfig.fields || []).map((f) => f.key));
+  for (const key of Object.keys(SYSTEM_FIELDS)) { if (has.has(key)) removed.delete(key); else if (had.has(key)) removed.add(key); }
+  const { removed_system_fields: _client, ...rest } = newConfig;   // eslint-disable-line no-unused-vars
+  const list = [...removed].filter(isSystemKey);
+  return list.length ? { ...rest, removed_system_fields: list } : rest;
+}
+
+/** Start-up step: every records page gets the system fields it lacks, except the ones an administrator removed. Idempotent. Resolves to how many pages changed. */
+async function ensureSystemFields() {
+  const { rows } = await db.query("SELECT id, config FROM inventory_pages WHERE kind = 'records'");
+  let changed = 0;
+  for (const p of rows) {
+    const next = withSystemFields(p.config, p.config && p.config.removed_system_fields);
+    if (next === p.config) continue;
+    await db.query('UPDATE inventory_pages SET config = $1 WHERE id = $2', [JSON.stringify(next), p.id]);
+    changed += 1;
+  }
+  return changed;
+}
+
 function validateIdentity({ slug, title, icon }) {
   if (!SLUG_RE.test(slug || '')) throw bad('Page address must be 2-48 lower-case letters, digits or hyphens, starting with a letter');
   if (!str(title, 96)) throw bad('Give the page a title');
@@ -167,4 +229,4 @@ function promote(page, data) {
   return out;
 }
 
-module.exports = { cleanFields, ROLE_COLUMNS, ROLE_LABELS, FIELD_TYPES, ICONS, META_COLUMNS, KEY_RE, SLUG_RE, cleanConfig, validateIdentity, getPageBySlug, listPages, allPageKeys, roleKeys, promote, str };
+module.exports = { ME_AGENT_FIELD, SYSTEM_FIELDS, isSystemField, withSystemFields, markRemovedSystemFields, ensureSystemFields, cleanFields, ROLE_COLUMNS, ROLE_LABELS, FIELD_TYPES, ICONS, META_COLUMNS, KEY_RE, SLUG_RE, cleanConfig, validateIdentity, getPageBySlug, listPages, allPageKeys, roleKeys, promote, str };

@@ -22,6 +22,16 @@ export function FieldBody({ f, i, config, set, meta, categories, locked, rename,
   const startCond = (x) => ({ key: x.key, value: x.type === 'boolean' ? true : '' });
   const upd = (patch) => set((c) => { const fields = [...c.fields]; fields[i] = { ...fields[i], ...patch }; return { ...c, fields }; });
   const row = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 };
+  if (f.system) return (   // a system field: only its label and help text can be changed
+    <div className="field-card-body">
+      <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Filled in automatically, read-only"
+        description="The ManageEngine agent state of the record: the same state ME Status shows, kept up to date by the server. It cannot be edited, imported or changed in bulk. Place it on the form and the table like any field. Removing it from this page keeps it off this page." />
+      <div style={row}>
+        <label>Label<Input value={f.label} onChange={(e) => upd({ label: e.target.value })} /></label>
+        <label>Key <span style={{ color: 'var(--muted-2)' }}>(fixed)</span><Input className="mono" value={f.key} disabled /></label>
+      </div>
+      <label style={{ display: 'block', marginBottom: 12 }}>Help text (shown under the field)<Input value={f.hint || ''} maxLength={200} onChange={(e) => upd({ hint: e.target.value })} /></label>
+    </div>);
   return (
     <div className="field-card-body">
       <div style={row}>
@@ -134,11 +144,11 @@ export default function FieldsTab({ config, setConfig, meta, categories, lockedK
           <DropZone accept={(d) => d.kind === 'field-order'} onDrop={(d) => reorder(d.index, i)} style={{ height: 6 }} />
           <div className="field-card">
             <Draggable payload={{ kind: 'field-order', index: i }} className="field-card-head" style={{ cursor: 'grab' }}>
-              <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} onClick={() => setOpen(open === f.key ? null : f.key)}>
-                <b>{f.label}</b><span className="mono" style={{ color: 'var(--muted-2)' }}>{f.key}</span><Tag>{TYPE_LABEL[f.type]}</Tag>
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', cursor: 'pointer' }} onClick={() => setOpen(open === f.key ? null : f.key)}>
+                <b>{f.label}</b><span className="mono" style={{ color: 'var(--muted-2)' }}>{f.key}</span><Tag>{f.system ? 'Automatic (read-only)' : TYPE_LABEL[f.type]}</Tag>
                 {f.role && <Tag color="blue">{meta.roles.find((r) => r.key === f.role)?.label}</Tag>}{f.required && <Tag color="red">required</Tag>}{f.unique && <Tag>unique</Tag>}{f.showIf && <Tag>conditional</Tag>}
               </span>
-              <Popconfirm title={`Remove “${f.label}”?`} description={lockedKeys.has(f.key) ? 'Existing records keep the stored value, but it will no longer be shown anywhere.' : 'It will also be removed from the form and table.'} okButtonProps={{ danger: true }} onConfirm={() => remove(f.key)}>
+              <Popconfirm title={`Remove “${f.label}”?`} description={f.system ? 'It is removed from this page and is not added back automatically. Records keep the stored value.' : lockedKeys.has(f.key) ? 'Existing records keep the stored value, but it will no longer be shown anywhere.' : 'It will also be removed from the form and table.'} okButtonProps={{ danger: true }} onConfirm={() => remove(f.key)}>
                 <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`Remove ${f.label}`} /></Popconfirm>
             </Draggable>
             {open === f.key && <FieldBody f={f} i={i} config={config} set={setConfig} meta={meta} categories={categories} locked={lockedKeys.has(f.key)} rename={rename} />}

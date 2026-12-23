@@ -60,6 +60,7 @@ async function reactivate(logId, user) {
     await c.query('UPDATE decommission_log SET reactivated_by_id = $2, reactivated_by_email = $3, reactivated_at = now() WHERE id = $1', [logId, user.id, user.email]);
     return { log, page };
   });
+  require('./meAgentState').refresh({ pageId: out.page.id, assetIds: [out.log.asset_id], trigger: 'reactivate' });   // its "ManageEngine Agent" field is brought up to date, in the background
   teams.notify('asset_reactivated', { title: `Record reactivated: ${out.log.asset_name}`, status: 'good',
     facts: [['Page', out.page.title], ['Restored tag', out.log.asset_tag], ['Restored IP', out.log.ip_address], ['By', user.email]] });
   return out.log;

@@ -9,7 +9,8 @@ const { audit } = require('../services/auditService');
 const teams = require('../services/teamsNotificationService');
 const decommissionSvc = require('../services/decommissionService');
 const { validateTag, nextFreeTags, getRange, formatTag } = require('../services/tagRangeService');
-const { ROLE_COLUMNS, promote, roleKeys } = require('../services/pageService');
+const { ROLE_COLUMNS, promote, roleKeys, isSystemField } = require('../services/pageService');
+const meField = require('../services/meAgentState');
 const hostRename = require('../services/hostnameRenameService');
 const registerDiscovery = require('../services/discoveryRegistrationService');
 const { unionSql } = require('../utils/inventoryUnion');
@@ -18,6 +19,8 @@ const { KEY_RE } = require('../services/pageService');
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const fieldsOf = (page) => page.config.fields || [];
 const display = (r) => r.vm_name || r.hostname || r.ip_address || `#${r.id}`;
+/** After a save: the record's "ManageEngine Agent" field is refreshed in the background (it never delays or fails the save). A page without the field is left alone. */
+const refreshAgentField = (page, ids) => { if (fieldsOf(page).some(isSystemField)) meField.refresh({ pageId: page.id, assetIds: ids, trigger: 'record-save' }); };
 const META_SORT = { _created_at: 'r.created_at', _updated_at: 'r.updated_at' };
 
 function normalizeMac(v) {
@@ -63,6 +66,7 @@ function pick(page, input) {
   for (const f of fieldsOf(page)) {
     const raw = input?.[f.key];
     if (f.type === 'hostname_suggest') continue;   // computed on the form, never stored
+    if (isSystemField(f)) continue;                // read-only: filled in by the program (create, update, import and every other path that builds a record from input ignore it)
     if (f.type === 'password') {
       if (typeof raw === 'string' && raw !== '') secrets[f.key] = encrypt(raw);
       else if (raw === null) clear.push(f.key);
@@ -214,6 +218,7 @@ exports.create = async (req, res) => {
     facts: [['Page', req.page.title], ['IP', row.ip_address], ['MAC', row.mac_address], ['Asset tag', row.asset_tag], ['By', req.user.email]] });
   const rn = req.body.apply_hostname ? await hostRename.request(req, req.page, row, req.body.apply_hostname) : {};
   const discovery = await registerDiscovery.sync(req, req.page, row, req.body.data);   // ESXi / Proxmox / Hyper-V hosts go to Migration & Discovery, with the login of the record
+  refreshAgentField(req.page, [row.id]);
   res.status(201).json({ ...sanitize(row, req.page), ...rn, ...(discovery ? { discovery } : {}) });
 };
 
@@ -223,6 +228,7 @@ exports.update = async (req, res) => {
   if (changed.length) teams.notify('asset_updated', { title: `Record updated: ${display(after)}`, status: 'info', facts: [['Page', req.page.title], ['Changed', changed.join(', ')], ['By', req.user.email]] });
   const rn = req.body.apply_hostname ? await hostRename.request(req, req.page, after, req.body.apply_hostname, before) : {};
   const discovery = await registerDiscovery.sync(req, req.page, after, req.body.data, before);
+  refreshAgentField(req.page, [after.id]);
   res.json({ ...sanitize(after, req.page), ...rn, ...(discovery ? { discovery } : {}) });
 };
 
@@ -337,7 +343,7 @@ exports.exportCsv = async (req, res) => {
 };
 
 // What an import file may hold: every field of the page, the password fields too (they are encrypted when saved and never shown again by the import).
-const importFields = (page) => fieldsOf(page).filter((f) => f.type !== 'hostname_suggest');
+const importFields = (page) => fieldsOf(page).filter((f) => f.type !== 'hostname_suggest' && !isSystemField(f));   // a system field (the ManageEngine agent state) is not part of an import: neither a template column nor a mapping target
 
 exports.templateXlsx = async (req, res) => {
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(req.page.title.slice(0, 30));
@@ -478,6 +484,7 @@ exports.importXlsx = async (req, res) => {
     }
   });
   for (const s of saved) await registerDiscovery.sync(req, page, s.row, s.typed, s.before);   // ESXi / Proxmox / Hyper-V rows go to Migration & Discovery
+  refreshAgentField(page, saved.map((s) => s.row.id));
   const passwords = withPw(plan.filter((p) => allowed.has(p.action)));
   audit(req, 'import', `page:${page.slug}`, null, { created, merged, skipped: summary.error, passwords });   // a count only: no password is ever logged
   res.json({ mode: 'commit', created, merged, skipped: summary.error, passwords });
@@ -545,6 +552,7 @@ exports.createFromData = async (page, data, user, opts = {}) => {
     if (opts.before) await opts.before(c);
     return insertRecord(c, page, data, user);
   });
+  refreshAgentField(page, [row.id]);
   return row;
 };
 exports.display = display;

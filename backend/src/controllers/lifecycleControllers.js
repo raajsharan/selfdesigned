@@ -46,6 +46,7 @@ exports.recycleRestore = async (req, res) => {
   }
   await db.query('UPDATE inventory_records SET is_deleted = FALSE, deleted_at = NULL, deleted_by = NULL, updated_by = $2, updated_at = now() WHERE id = $1', [r.id, req.user.id]);
   audit(req, 'restore', `page:${r.slug}`, r.id);
+  require('../services/meAgentState').refresh({ pageSlug: r.slug, assetIds: [r.id], trigger: 'restore' });   // its "ManageEngine Agent" field is brought up to date, in the background
   const discovery = await require('../services/discoveryRegistrationService').syncById(req, r.id);   // a hypervisor host switches back on in Migration & Discovery
   res.json({ ok: true, ...(discovery ? { discovery } : {}) });
 };

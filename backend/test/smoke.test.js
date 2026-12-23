@@ -120,7 +120,8 @@ test('page designer: validation, creation, permissions', async () => {
   // A new page is visible to a viewer without any further setup, and the definition drives the UI.
   assert.ok((await api('GET', '/pages', { token: S.viewer })).json.some((p) => p.slug === S.pA.slug));
   const def = (await api('GET', `/pages/${S.pA.slug}`, { token: S.viewer })).json;
-  assert.equal(def.config.fields.length, 13); assert.equal(def.config.form.sections[0].title, 'Identity');
+  assert.equal(def.config.fields.length, 14, '13 designed fields + the read-only ManageEngine Agent field every records page gets'); assert.equal(def.config.fields[13].key, 'me_agent_status'); assert.equal(def.config.fields[13].system, true);
+  assert.equal(def.config.form.sections[0].title, 'Identity');
   assert.equal((await api('PUT', `/pages/${S.pA.id}`, { token: S.admin, body: { slug: 'renamed' } })).status, 400, 'slug immutable');
   assert.equal((await api('PUT', `/pages/${S.pA.id}`, { token: S.admin, body: { kind: 'view' } })).status, 400, 'kind immutable');
   assert.equal((await api('GET', '/pages?all=1', { token: S.viewer })).status, 403);
@@ -435,7 +436,7 @@ test('deleting a page: guarded, cascades its records, keeps the decommission log
   assert.equal((await api('POST', `/decommissioned/${log.id}/reactivate`, { token: S.admin })).status, 400, 'cannot reactivate into a deleted page');
   // duplicate copies layout only
   const dup = await api('POST', `/pages/${S.pA.id}/duplicate`, { token: S.admin, body: { slug: `copy-${run}`, title: 'Copy of Servers' } });
-  assert.equal(dup.status, 201); assert.equal(dup.json.config.fields.length, 13);
+  assert.equal(dup.status, 201); assert.equal(dup.json.config.fields.length, 14);   // 13 + the ManageEngine Agent field
   assert.equal((await api('GET', `/p/${dup.json.slug}/records`, { token: S.admin })).json.total, 0);
 });
 test('regressions: no hash leak, long values, long page addresses, page access in MAC lookup', async () => {
