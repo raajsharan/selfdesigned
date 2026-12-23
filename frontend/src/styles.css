@@ -54,6 +54,10 @@ body { -webkit-font-smoothing: antialiased; }
 .field-card { border: 1px solid var(--border-2); border-radius: 6px; background: var(--surface); margin-bottom: 8px; }
 .field-card-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; }
 .field-card-body { padding: 10px 12px 12px; border-top: 1px solid #eef2f3; background: var(--surface-2); }
+/* Long free text in a table cell (LongText.jsx): wraps onto up to three lines; the whole text is in the tooltip. */
+.long-text { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; max-width: 360px; min-width: 160px; cursor: default; }
+.long-text:focus-visible { outline: 2px solid #2F6FED; outline-offset: 2px; border-radius: 4px; }
+.long-text-tip { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
 .preview-table th { background: var(--surface-2); padding: 6px 10px; font-weight: 600; font-size: 13px; text-align: left; border-bottom: 1px solid var(--border-2); white-space: nowrap; }
 @media (max-width: 900px) { .designer-grid { grid-template-columns: 1fr; } }
 

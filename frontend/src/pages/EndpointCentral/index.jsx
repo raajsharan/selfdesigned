@@ -8,6 +8,7 @@ import ConfigModal from './ConfigModal';
 import ComputersTab from './ComputersTab';
 import GroupsTab from './GroupsTab';
 import StagedTab from './StagedTab';
+import StagedComputersTab from './StagedComputersTab';
 import { pager } from '../../utils/pager';
 
 function Software({ reload }) {
@@ -36,18 +37,20 @@ export default function EndpointCentral() {
   // `reload` counters: bumping one makes that tab fetch again (Refresh forces EC; a finished sync only re-reads our own data).
   const [refresh, setRefresh] = useState(0); const [groupsVersion, setGroupsVersion] = useState(0);
   const setCount = (k) => (n) => setCounts((c) => (c[k] === n ? c : { ...c, [k]: n }));
-  const onTotal = useCallback(setCount('computers'), []); const onGroups = useCallback(setCount('groups'), []); const onStaged = useCallback(setCount('staged'), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const onTotal = useCallback(setCount('computers'), []); const onGroups = useCallback(setCount('groups'), []); const onStaged = useCallback(setCount('staged'), []); const onStagedComputers = useCallback(setCount('stagedComputers'), []); // eslint-disable-line react-hooks/exhaustive-deps
   const label = (t, k) => (counts[k] === undefined ? t : `${t} (${counts[k]})`);
   const onChanged = () => { setRefresh((n) => n + 1); setGroupsVersion((n) => n + 1); };
 
   return (
     <div className="page">
-      <PageHeader title="ManageEngine Endpoint Central" sub="Computer status, custom groups and staged computers, read from Endpoint Central. Nothing here changes data in Endpoint Central."
+      <PageHeader title="ManageEngine Endpoint Central" sub="Managed, staged and waiting-for-approval computers, custom groups and software, read from Endpoint Central. Nothing here changes data in Endpoint Central."
         extra={<><Button onClick={() => setRefresh((n) => n + 1)}>Refresh</Button>{has('admin-endpoint-central') && <Button type="primary" onClick={() => setCfg(true)}>Configure</Button>}</>} />
       <Tabs activeKey={tab} onChange={setTab} destroyInactiveTabPane={false} items={[
-        { key: 'computers', label: label('Computers', 'computers'), children: <ComputersTab reload={refresh} groupsVersion={groupsVersion} onTotal={onTotal} onOpenGroups={() => setTab('groups')} /> },
+        { key: 'computers', label: label('Managed Computers', 'computers'), children: <ComputersTab reload={refresh} groupsVersion={groupsVersion} onTotal={onTotal} onOpenGroups={() => setTab('groups')} /> },
+        // The three views of EC's Agent > Computers page, in EC's own order and words. The two lists render at once so their counts show before they are opened.
+        { key: 'stagedComputers', label: label('Staged Computers', 'stagedComputers'), forceRender: true, children: <StagedComputersTab reload={refresh} onTotal={onStagedComputers} /> },
+        { key: 'staged', label: label('Computer(s) for approval', 'staged'), forceRender: true, children: <StagedTab reload={refresh} onTotal={onStaged} /> },
         { key: 'groups', label: label('Custom groups', 'groups'), children: <GroupsTab reload={refresh} onCount={onGroups} onSynced={() => setGroupsVersion((n) => n + 1)} /> },
-        { key: 'staged', label: label('Staged', 'staged'), children: <StagedTab reload={refresh} onTotal={onStaged} /> },
         { key: 'software', label: 'Software inventory', children: <Software reload={refresh} /> },
       ]} />
       <ConfigModal open={cfg} onClose={() => setCfg(false)} onSaved={onChanged} />

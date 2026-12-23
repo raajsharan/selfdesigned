@@ -65,6 +65,12 @@ exports.staged = async (req, res) => {
   res.json(rows.map((r) => ({ ...r, in_inventory: !!found(r) })));
 };
 
+/** Staged Computers: computers EC lists as eligible for management but not under active management yet, with whether we know them. */
+exports.stagedComputers = async (req, res) => {
+  const rows = await svc.listStagedComputers({ force: req.query.refresh === '1' }); const found = await inventoryMatcher();
+  res.json(rows.map((r) => ({ ...r, in_inventory: !!found(r) })));
+};
+
 exports.software = async (req, res) => res.json(await svc.listSoftware());
 exports.getConfig = async (req, res) => res.json(await svc.getConfig());
 exports.putConfig = async (req, res) => { const c = await svc.saveConfig(req.body); audit(req, 'update', 'endpoint_central_config', null, { auth_mode: c.auth_mode }); res.json(c); };

@@ -6,6 +6,7 @@ import { Button } from 'antd';
 import api, { download } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import PageHeader from '../../components/PageHeader';
+import { textCell } from '../../components/LongText';
 import useServerTable from '../../components/useServerTable';
 import { usePages } from '../../context/PagesContext';
 
@@ -24,7 +25,7 @@ export default function ViewPage({ page }) {
     render: (_, r) => {
       if (c.id === '_page') return <Tag>{r.page_title}</Tag>;
       const v = firstValue(r.data, c.keys);
-      return v === null ? <span style={{ color: 'var(--faint)' }}>-</span> : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v);
+      return v === null ? <span style={{ color: 'var(--faint)' }}>-</span> : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : textCell(v);
     } })), [cfg]);
 
   const sources = cfg.sources || [];

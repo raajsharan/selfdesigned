@@ -37,7 +37,7 @@ async function saveConfig(b) {
   if (b.username !== undefined) c.username = String(b.username).slice(0, 128);
   if (b.password) c.password_enc = encrypt(b.password);
   await setSetting(KEY, c);
-  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear();
+  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear(); stagedComputersCache.at = 0; stagedComputersCache.promise = null;
   return getConfig();
 }
 
@@ -168,14 +168,18 @@ const deepFind = (json, key) => {
 };
 const STAGED = { 1: 'Approved', 2: 'Denied', 3: 'Pending' };
 const stagedCache = new Map();
+const stagedComputersCache = { at: 0, promise: null };
+// The /dcapi paths answer in camelCase (computerName, ipAddress, resourceID ...), the older /api paths in snake_case: both spellings are read.
 function mapStaged(a, status) {
-  const platform = num(pick(a, ['os_platform', 'os_platform_id']));
+  const platform = num(pick(a, ['os_platform', 'os_platform_id', 'osPlatform']));
   return {
-    resource_id: num(pick(a, ['resource_id', 'computer_id', 'id'])), name: pick(a, ['computer_name', 'name', 'full_name', 'fqdn_name', 'resource_name']),
-    ip_address: pick(a, ['ip_address', 'ip']), mac_address: pick(a, ['mac_address', 'mac']), domain: pick(a, ['domain_netbios_name', 'domain_name', 'domain']),
-    os: pick(a, ['os_name', 'os']) || platformName(platform), agent_version: pick(a, ['agent_version']),
-    branch_office: pick(a, ['branch_office_name', 'remote_office_name']), approval_status: STAGED[status],
-    discovered_at: iso(pick(a, ['discovered_time', 'discovery_time', 'agent_last_contact_time', 'last_contact_time'])),
+    resource_id: num(pick(a, ['resource_id', 'computer_id', 'id', 'resourceID', 'resourceId', 'computerId'])),
+    name: pick(a, ['computer_name', 'name', 'full_name', 'fqdn_name', 'resource_name', 'computerName', 'computerFullName', 'fqdn']),
+    ip_address: pick(a, ['ip_address', 'ip', 'ipAddress']), mac_address: pick(a, ['mac_address', 'mac', 'macAddress']),
+    domain: pick(a, ['domain_netbios_name', 'domain_name', 'domain', 'domainName']),
+    os: pick(a, ['os_name', 'os', 'osName']) || platformName(platform), agent_version: pick(a, ['agent_version', 'agentVersion']),
+    branch_office: pick(a, ['branch_office_name', 'remote_office_name', 'remoteOfficeName']), approval_status: STAGED[status],
+    discovered_at: iso(pick(a, ['discovered_time', 'discovery_time', 'agent_last_contact_time', 'last_contact_time', 'dbAddedTime', 'lastContactTime', 'dbUpdatedTime'])),
   };
 }
 /** Staged computers with the given approvalStatus (1 approved, 2 denied, 3 pending). Cached 60 s per status. */
@@ -194,6 +198,44 @@ function listStaged(status, { force = false, throttle = require('./ecThrottle').
   })();
   stagedCache.set(status, { at: Date.now(), promise: p });
   p.catch(() => { if (stagedCache.get(status)?.promise === p) stagedCache.delete(status); });
+  return p;
+}
+
+// ---- Staged Computers (Agent > Computers > Staged in Endpoint Central, build 11.4.2528.01 and later): computers that are eligible for management but not under
+// active management yet. EC lists them through List Computers (/dcapi/som/computersInfo) with isManaged=false.
+const MANAGED = { 61: 'Managed', 62: 'Unmanaged' };
+const liveCode = (s) => { const t = String(val(s) ?? '').trim().toLowerCase(); return t === 'up' || t === 'live' || t === '1' ? 1 : t === 'down' || t === '2' ? 2 : 3; };
+/** computersInfo sends times as epoch milliseconds or as text such as "Feb 8, 2023 02:51 PM". */
+const isoLoose = (x) => { const v = val(x); if (v === null) return null; const n = Number(v); if (Number.isFinite(n)) return n > 0 ? new Date(n).toISOString() : null; const d = Date.parse(String(v)); return Number.isNaN(d) ? null : new Date(d).toISOString(); };
+function mapStagedComputer(a) {
+  const pf = pick(a, ['osPlatform']); const live = liveCode(a.liveStatus); const managed = num(pick(a, ['managedStatus']));
+  return {
+    resource_id: num(pick(a, ['computerId', 'resourceID', 'resource_id'])), name: pick(a, ['computerName', 'computerFullName', 'computerFQDNName']),
+    ip_address: pick(a, ['ipAddress']), mac_address: pick(a, ['macAddress']), domain: pick(a, ['domainName']),
+    os: pick(a, ['osName']) || (num(pf) !== null ? platformName(num(pf)) : text(pf)), agent_version: pick(a, ['agentVersion']),
+    branch_office: pick(a, ['remoteOfficeName']), live_status: live, status: LIVE[live], last_contact: isoLoose(pick(a, ['lastContactTime'])),
+    managed_status: managed, managed_text: managed === null ? null : MANAGED[managed] || `Status ${managed}`, install_text: text(pick(a, ['installationStatus'])),
+  };
+}
+/** Every computer EC lists as not under active management. Cached 60 s; a managed one (status 61) is dropped in case a build ignores isManaged=false. */
+function listStagedComputers({ force = false, throttle = require('./ecThrottle').groupThrottle } = {}) {
+  if (!force && stagedComputersCache.promise && Date.now() - stagedComputersCache.at < 60000) return stagedComputersCache.promise;
+  const p = (async () => {
+    const out = [];
+    for (let page = 1; page <= 40; page++) {
+      let json;
+      try { ({ json } = await request(`/dcapi/som/computersInfo?isManaged=false&page=${page}&size=500`, { absolute: true, throttle, headers: { Accept: 'application/somComputersInfo.v1+json' } })); }
+      catch (e) {
+        if ([400, 404, 406].includes(e.ecStatus)) throw Object.assign(bad(`${e.message}. Staged computers need Endpoint Central build 11.4.2528.01 or later.`), { ecStatus: e.ecStatus });
+        throw e;
+      }
+      const items = firstArray(json); out.push(...items);
+      if (items.length < 500) break;
+    }
+    return out.map(mapStagedComputer).filter((r) => r.managed_status !== 61);
+  })();
+  stagedComputersCache.at = Date.now(); stagedComputersCache.promise = p;
+  p.catch(() => { if (stagedComputersCache.promise === p) stagedComputersCache.promise = null; });
   return p;
 }
 
@@ -258,7 +300,7 @@ async function storeToken(c, token) {
   c.token_enc = encrypt(token);
   c.token_expires_at = new Date(Date.now() + (c.session_hours || 7) * 3600 * 1000).toISOString();
   await setSetting(KEY, c);
-  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear();
+  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear(); stagedComputersCache.at = 0; stagedComputersCache.promise = null;
 }
 
 async function login(userId) {
@@ -293,4 +335,4 @@ async function submitOtp(userId, otp) {
   return { session_active: true };
 }
 
-module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listApdTasks, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };
+module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listStagedComputers, listApdTasks, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };

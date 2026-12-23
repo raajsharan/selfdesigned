@@ -114,6 +114,7 @@ api.post('/endpoint-central/groups/sync', ...ecPage, body('force').optional().is
 api.put('/endpoint-central/groups/auto-sync', ...ecPage, body('enabled').isBoolean(), body('interval_minutes').optional().isInt({ min: 15, max: 10080 }), validate, h(ec.putAutoSync));
 api.get('/endpoint-central/groups/:id/members', ...ecPage, intId, validate, h(ec.groupMembers));
 api.get('/endpoint-central/staged', ...ecPage, query('status').optional().isIn(['1', '2', '3']), validate, h(ec.staged));
+api.get('/endpoint-central/staged-computers', ...ecPage, h(ec.stagedComputers));
 api.get('/endpoint-central/software', ...ecPage, h(ec.software));
 api.get('/endpoint-central/config', ...ecCfg, h(ec.getConfig));
 api.put('/endpoint-central/config', ...ecCfg, body('base_url').optional().isString().isLength({ max: 500 }), body('auth_mode').optional().isIn(['apikey', 'credentials']), validate, h(ec.putConfig));

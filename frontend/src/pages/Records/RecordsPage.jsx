@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 import api, { download, errMsg } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import PageHeader from '../../components/PageHeader';
+import { textCell } from '../../components/LongText';
 import useServerTable from '../../components/useServerTable';
 import RecordForm from './RecordForm';
 import RecordView from './RecordView';
@@ -80,7 +81,7 @@ export default function RecordsPage({ page }) {
           if (f.type === 'date') return dayjs(v).format('D MMM YYYY');
           if (f.role === 'status') return <Tag color={statusColor(String(v))}>{v}</Tag>;
           if (f.role === 'mac' || f.type === 'mac') return <span className="mono">{v}</span>;
-          return String(v);
+          return textCell(v);   // plain text: a long value (a business purpose) wraps and shows in full on hover
         } };
     });
     return [...cols, { title: '', key: 'actions', fixed: 'right', width: canWrite ? 130 : 50, render: (_, r) => (
