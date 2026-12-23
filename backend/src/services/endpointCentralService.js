@@ -37,7 +37,7 @@ async function saveConfig(b) {
   if (b.username !== undefined) c.username = String(b.username).slice(0, 128);
   if (b.password) c.password_enc = encrypt(b.password);
   await setSetting(KEY, c);
-  computersCache.at = 0; computersCache.promise = null; stagedCache.clear();
+  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear();
   return getConfig();
 }
 
@@ -221,6 +221,27 @@ async function getGroupDetails(name, throttle) {
   };
 }
 
+// ---- Automated Patch Deployment tasks (on-premise EC only). The list is read for the Groups column of the Computers tab, so a failure here
+// must never break that tab: it comes back as { tasks: [], error } and the column simply shows no APD jobs.
+const apdCache = { at: 0, promise: null };
+async function readApdTasks() {
+  const { mapTask } = require('../utils/ecApd');
+  try {
+    const { status, json } = await request('/patch/apdTaskListdetails', { prefix: '/api/1.3', throttle: require('./ecThrottle').groupThrottle, headers: { Accept: 'application/json' } });
+    if (status === 204 || !json) return { tasks: [], error: null };
+    return { tasks: firstArray(json).map(mapTask).filter(Boolean), error: null };
+  } catch (e) {
+    if (e.ecStatus === 404) return { tasks: [], error: 'This Endpoint Central does not offer the Automated Patch Deployment list (HTTP 404).' };
+    return { tasks: [], error: e.message };
+  }
+}
+/** { tasks: [{ id, name, status, targets }], error } - cached for 60 s like the computer list; never rejects. */
+function listApdTasks({ force = false } = {}) {
+  if (!force && apdCache.promise && Date.now() - apdCache.at < 60000) return apdCache.promise;
+  apdCache.at = Date.now(); apdCache.promise = readApdTasks();
+  return apdCache.promise;
+}
+
 async function listSoftware() {
   const raw = await pagedList('/inventory/installedsoftware', 'installedsoftware');
   return raw.map((s) => ({ name: s.software_name || s.name, version: s.software_version || s.version || null, vendor: s.manufacturer_name || s.vendor || null,
@@ -237,7 +258,7 @@ async function storeToken(c, token) {
   c.token_enc = encrypt(token);
   c.token_expires_at = new Date(Date.now() + (c.session_hours || 7) * 3600 * 1000).toISOString();
   await setSetting(KEY, c);
-  computersCache.at = 0; computersCache.promise = null; stagedCache.clear();
+  computersCache.at = 0; computersCache.promise = null; apdCache.at = 0; apdCache.promise = null; stagedCache.clear();
 }
 
 async function login(userId) {
@@ -272,4 +293,4 @@ async function submitOtp(userId, otp) {
   return { session_active: true };
 }
 
-module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };
+module.exports = { getConfig, saveConfig, listAgents, listComputers, listStaged, listApdTasks, listGroups, getGroupDetails, mapComputer, listSoftware, testConnection, login, submitOtp };

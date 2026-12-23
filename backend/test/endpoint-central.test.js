@@ -37,7 +37,7 @@ const MEMBERS = {
   Laptops: [{ resourceId: 103, name: 'LAP-07', domainName: 'corp.local', osPlatform: 1 }],
 };
 
-const fake = { groups: GROUPS(), limit: null, stamps: [], calls: {}, headers: {}, noGroups: false, server: null, url: '' };
+const fake = { groups: GROUPS(), apd: [], apdStatus: 200, limit: null, stamps: [], calls: {}, headers: {}, noGroups: false, server: null, url: '' };
 const count = (k) => { fake.calls[k] = (fake.calls[k] || 0) + 1; };
 const resetCalls = () => { fake.calls = {}; fake.stamps = []; };
 const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
@@ -65,10 +65,16 @@ function startFake() {
     }
     if (p === '/api/1.4/customgroup/getCGDetails') {
       if (overLimit()) return send(res, 429, { error: 'too many calls' });
-      count('details'); const name = u.searchParams.get('cgName'); const g = fake.groups.find((x) => x.cg_name === name);
+      count('details'); const name = u.searchParams.get('cgName'); const g = fake.groups.find((x) => (x.cg_name || x.group_name) === name);
       if (!g || name === 'Ghost') return send(res, 500, {});
       const result = g.cg_type === 'Dynamic' ? { criteriaPattern: '1 and 2', criteriaList: [{ column: 'OS', value: 'Windows' }] } : { groupMembers: MEMBERS[name] || [] };
       return send(res, 200, { message_response: { getcgdetails: { response: { result } } } });
+    }
+    if (p === '/api/1.3/patch/apdTaskListdetails') {
+      if (overLimit()) return send(res, 429, { error: 'too many calls' });
+      count('apd');
+      if (fake.apdStatus !== 200) return send(res, fake.apdStatus, { message: 'not found' });
+      return send(res, 200, { message_response: { limit: 25, total: fake.apd.length, apdtasklistdetails: fake.apd } });
     }
     if (p === '/dcapi/som/approval/computers-info') {
       if (overLimit()) return send(res, 429, { error: 'too many calls' });
@@ -219,16 +225,89 @@ test('computers carry their group names, filtering by group returns only members
   assert.equal(all.status, 200); assert.equal(all.json.total, 3); assert.equal(all.json.groups_synced, true);
   const byName = Object.fromEntries(all.json.rows.map((c) => [c.name, c.groups.map((g) => g.name)]));
   assert.deepEqual(byName['WEB-01.corp.local'], ['Servers']);       // matched by resource id
-  assert.deepEqual(byName['DB-01'], ['Servers']); assert.deepEqual(byName['LAP-07'], ['Laptops']);
+  assert.deepEqual(byName['DB-01'], ['Servers']); assert.deepEqual(byName['LAP-07'], []);   // Laptops is Static Unique, not Static: not shown
   assert.deepEqual(all.json.summary, { total: 3, live: 1, down: 1, unknown: 1, not_installed: 1, failed: 1 });
   assert.deepEqual(all.json.offices, ['HQ', 'Remote']);
   const servers = await call('GET', '/endpoint-central?group=1', { token: S.manager });
   assert.deepEqual(servers.json.rows.map((c) => c.name).sort(), ['DB-01', 'WEB-01.corp.local']);
-  assert.equal((await call('GET', '/endpoint-central?group=none', { token: S.manager })).json.total, 0);
+  const none = await call('GET', '/endpoint-central?group=none', { token: S.manager });
+  assert.deepEqual(none.json.rows.map((c) => c.name), ['LAP-07']);   // its only group, Laptops, is Static Unique and not shown
   assert.equal((await call('GET', '/endpoint-central?live=3', { token: S.manager })).json.rows[0].name, 'DB-01');
   assert.equal((await call('GET', '/endpoint-central?q=lap', { token: S.manager })).json.total, 1);
   assert.equal(fake.calls.computers, 1);
   assert.equal(fake.headers.computers, 'secret-key-123');
+});
+
+test('the Groups column shows only static groups, whichever field EC puts the word Static in', async () => {
+  const two = [{ resourceId: 101, name: 'WEB-01', domainName: 'corp.local', osPlatform: 1 }, { resourceId: 102, name: 'DB-01', domainName: 'corp.local', osPlatform: 3 }];
+  Object.assign(MEMBERS, { 'Static A': [two[0]], 'Dynamic B': [two[0]], 'Unique C': two, 'Static users': [two[0]] });
+  try {
+    await freshGroups();
+    // the shape in EC's API reference: group_type is "Computers" or "Users", group_category is the Static / Dynamic column of EC's own list
+    fake.groups = [
+      { group_id: 11, group_name: 'Static A', group_type: 'Computers', group_category: 'Static', domain_name: 'corp.local', modified_on: 1 },
+      { group_id: 12, group_name: 'Dynamic B', group_type: 'Computers', group_category: 'Dynamic', domain_name: 'corp.local', modified_on: 1 },
+      { group_id: 13, group_name: 'Unique C', group_type: 'Computers', group_category: 'Static Unique', domain_name: 'corp.local', modified_on: 1 },
+      { group_id: 14, group_name: 'Static users', group_type: 'Users', group_category: 'Static', domain_name: 'corp.local', modified_on: 1 },
+    ];
+    await sync();
+    const names = Object.fromEntries((await call('GET', '/endpoint-central', { token: S.manager })).json.rows.map((c) => [c.name, c.groups.map((g) => g.name)]));
+    assert.deepEqual(names['WEB-01.corp.local'], ['Static A']);   // also a member of Dynamic B, Unique C and a users group: none of those show
+    assert.deepEqual(names['DB-01'], []);                          // only in Unique C
+    const flags = Object.fromEntries((await call('GET', '/endpoint-central/groups', { token: S.reader })).json.groups.map((g) => [g.name, g.static]));
+    assert.deepEqual(flags, { 'Static A': true, 'Dynamic B': false, 'Unique C': false, 'Static users': false });
+    assert.equal((await call('GET', '/endpoint-central?group=11', { token: S.manager })).json.total, 1);
+    assert.equal((await call('GET', '/endpoint-central?group=12', { token: S.manager })).json.total, 0);
+    assert.equal((await call('GET', '/endpoint-central?group=none', { token: S.manager })).json.total, 2);   // DB-01 and LAP-07 have no static group
+
+    // the older field names, with the word Static in the type field
+    await freshGroups(); await sync();
+    const old = Object.fromEntries((await call('GET', '/endpoint-central/groups', { token: S.reader })).json.groups.map((g) => [g.name, g.static]));
+    assert.deepEqual(old, { Servers: true, Laptops: false, 'Windows boxes': false, 'Helpdesk users': false });
+    const rows = (await call('GET', '/endpoint-central', { token: S.manager })).json.rows;
+    assert.deepEqual(rows.filter((c) => c.groups.length).map((c) => c.name).sort(), ['DB-01', 'WEB-01.corp.local']);
+  } finally {
+    for (const k of ['Static A', 'Dynamic B', 'Unique C', 'Static users']) delete MEMBERS[k];
+  }
+});
+
+test('the Groups column also shows the APD jobs that apply through a computer\'s static groups, and a failing APD list never breaks the tab', async () => {
+  const apd = require('../src/utils/ecApd');
+  // pure matching: the task's own name or a name in a target field, comma lists and { name } objects, a task with no name is dropped
+  assert.equal(apd.mapTask({ total_target: 3 }), null);
+  assert.deepEqual(apd.mapTask({ task_name: ' Patch A ', task_id: 5, target_names: 'Servers, Laptops', targets: [{ name: 'Edge' }] }).targets.sort(), ['edge', 'laptops', 'servers']);
+  const ix = apd.indexTasks([apd.mapTask({ task_name: 'Servers', task_id: 1 }), apd.mapTask({ task_name: 'Monthly', task_id: 2, target: 'servers' }), apd.mapTask({ task_name: 'Other', task_id: 3 })]);
+  assert.deepEqual(apd.jobsFor(ix, [{ name: 'SERVERS ' }]).map((j) => j.name), ['Monthly', 'Servers']);
+  assert.deepEqual(apd.jobsFor(ix, [{ name: 'Nothing' }]), []);
+
+  try {
+    await freshGroups(); await sync();
+    fake.apd = [
+      { task_name: 'Servers', task_id: 7, collection_status: 'Completed', total_target: 2 },        // named like the group
+      { task_name: 'Monthly patch', task_id: 8, target_names: ['Servers'] },                       // names the group as its target
+      { task_name: 'Unrelated', task_id: 9, total_target: '--' },
+      { task_name: 'Windows boxes', task_id: 10 },                                                   // a dynamic group: not shown, so neither is its job
+      { task_name: 'Laptops', task_id: 11 },                                                         // Static Unique group: not shown either
+    ];
+    fake.apdStatus = 200;
+    const r = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });
+    const jobs = Object.fromEntries(r.json.rows.map((c) => [c.name, c.apd_jobs.map((j) => j.name)]));
+    assert.deepEqual(jobs['WEB-01.corp.local'], ['Monthly patch', 'Servers']);
+    assert.deepEqual(jobs['DB-01'], ['Monthly patch', 'Servers']);
+    assert.deepEqual(jobs['LAP-07'], []);
+    assert.deepEqual(r.json.apd, { tasks: 5, matched: 2, error: null });
+    assert.equal(r.json.rows.find((c) => c.name === 'DB-01').groups.map((g) => g.name).join(), 'Servers');
+
+    // EC without the APD list (cloud) or a failing call: no jobs, an explanation, and the computers still list
+    fake.apdStatus = 404;
+    const gone = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });
+    assert.equal(gone.status, 200); assert.equal(gone.json.total, 3);
+    assert.ok(/does not offer/.test(gone.json.apd.error)); assert.equal(gone.json.apd.tasks, 0);
+    assert.deepEqual(gone.json.rows.map((c) => c.apd_jobs.length), [0, 0, 0]);
+    fake.apdStatus = 500;
+    const broken = await call('GET', '/endpoint-central?refresh=1', { token: S.manager });
+    assert.equal(broken.status, 200); assert.equal(broken.json.total, 3); assert.ok(broken.json.apd.error);
+  } finally { fake.apd = []; fake.apdStatus = 200; }
 });
 
 test('the API key is never returned to the browser', async () => {

@@ -13,6 +13,9 @@ let last = null;       // result of the most recent run
 
 const isUsers = (g) => /user/i.test(g.type || '') || /user/i.test(g.category || '');
 const isDynamic = (g) => /dynamic/i.test(g.type || '');
+// The Computers tab shows only groups whose Group Category is "Static", as EC's own Custom Group list does. EC puts that word in the category
+// field on some builds and in the type field on others, so either one counts. "Static Unique" (built from AD) is a different category.
+const isStatic = (g) => !isUsers(g) && (/^static$/i.test(String(g.category || '').trim()) || /^static$/i.test(String(g.type || '').trim()));
 
 async function saveGroups(list) {
   await db.withTx(async (c) => {
@@ -88,15 +91,17 @@ async function listGroups() {
     `SELECT group_id AS id, name, group_type AS type, category, domain, created_on, modified_on, member_count, members_synced_at, criteria
      FROM ec_custom_groups ORDER BY lower(name)`);
   return rows.map((r) => ({ ...r, id: Number(r.id), created_on: r.created_on === null ? null : Number(r.created_on), modified_on: r.modified_on === null ? null : Number(r.modified_on),
-    dynamic: isDynamic(r), users: isUsers(r) }));
+    dynamic: isDynamic(r), users: isUsers(r), static: isStatic(r) }));
 }
 const groupMembers = async (id) => (await db.query(
   'SELECT resource_id::text AS resource_id, name, domain, os_platform FROM ec_group_members WHERE group_id = $1 ORDER BY lower(name)', [id])).rows;
-/** { resource_id -> [{ id, name }] } and { short lower name -> [{ id, name }] } for attaching groups to computers. */
+/** { resource_id -> [{ id, name }] } and { short lower name -> [{ id, name }] } for attaching groups to computers. Static groups only. */
 async function membershipIndex() {
   const { rows } = await db.query(
     `SELECT m.resource_id::text AS rid, lower(m.name) AS lname, g.group_id::text AS gid, g.name AS gname
-     FROM ec_group_members m JOIN ec_custom_groups g ON g.group_id = m.group_id`);
+     FROM ec_group_members m JOIN ec_custom_groups g ON g.group_id = m.group_id
+     WHERE (lower(btrim(g.category)) = 'static' OR lower(btrim(g.group_type)) = 'static')
+       AND coalesce(g.group_type, '') !~* 'user' AND coalesce(g.category, '') !~* 'user'`);
   const byId = new Map(); const byName = new Map(); const add = (map, k, v) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
   const short = require('../utils/shortName');
   for (const r of rows) { const g = { id: Number(r.gid), name: r.gname }; add(byId, r.rid, g); add(byName, short(r.lname), g); }

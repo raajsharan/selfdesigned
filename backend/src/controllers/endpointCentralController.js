@@ -5,6 +5,7 @@ const { audit } = require('../services/auditService');
 const groups = require('../services/ecGroupService');
 const { bad } = require('../utils/httpError');
 const { agentOs, pageTitles } = require('../utils/agentOs');
+const apdUtil = require('../utils/ecApd');
 
 const macKey = (m) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
 const shortName = require('../utils/shortName');
@@ -20,8 +21,12 @@ const lower = (v) => String(v || '').toLowerCase();
 /** Computers with live / agent status and their custom groups. Filtered and paged here so a large estate stays fast. */
 exports.computers = async (req, res) => {
   const q = req.query; const all = await svc.listComputers({ force: q.refresh === '1' });
-  const idx = await groups.membershipIndex();
-  const withGroups = all.map((c) => ({ ...c, groups: (c.resource_id !== null && idx.byId.get(String(c.resource_id))) || idx.byName.get(idx.short(c.name)) || [] }));
+  const [idx, apd] = await Promise.all([groups.membershipIndex(), svc.listApdTasks({ force: q.refresh === '1' })]);
+  const apdIndex = apdUtil.indexTasks(apd.tasks);
+  const withGroups = all.map((c) => {
+    const gs = (c.resource_id !== null && idx.byId.get(String(c.resource_id))) || idx.byName.get(idx.short(c.name)) || [];
+    return { ...c, groups: gs, apd_jobs: apdUtil.jobsFor(apdIndex, gs) };
+  });
   const summary = { total: withGroups.length, live: 0, down: 0, unknown: 0, not_installed: 0, failed: 0 };
   for (const c of withGroups) {
     if (c.live_status === 1) summary.live++; else if (c.live_status === 2) summary.down++; else summary.unknown++;
@@ -34,6 +39,7 @@ exports.computers = async (req, res) => {
     && (!gid || (gid === 'none' ? !c.groups.length : c.groups.some((g) => String(g.id) === gid))));
   const pageSize = Math.min(500, Math.max(10, parseInt(q.pageSize, 10) || 50)); const page = Math.max(1, parseInt(q.page, 10) || 1);
   res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, pageSize, summary, groups_synced: idx.synced,
+    apd: { tasks: apd.tasks.length, matched: new Set(withGroups.flatMap((c) => c.apd_jobs.map((j) => j.id ?? j.name))).size, error: apd.error },
     offices: [...new Set(withGroups.map((c) => c.branch_office).filter(Boolean))].sort() });
 };
 
