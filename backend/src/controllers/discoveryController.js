@@ -12,6 +12,7 @@ const { loadInventoryIndex, classify, redact, macKey } = require('../services/re
 const addFields = require('../services/addFieldsService');
 const { parentList } = require('../utils/dropdownParents');
 const { proxmoxHostLabel, proxmoxHostSql, nodeIpKey, sharedHosts, SHARED_HOSTS_SQL, proxmoxSingleHost } = require('../utils/hostIp');
+const { rankedSql } = require('../utils/filledDedup');
 
 const MISSING = "(v.last_seen < COALESCE(s.last_discovery_at, now()) - interval '1 minute')";
 const TYPES = {
@@ -259,13 +260,22 @@ module.exports = function buildDiscoveryController(typeKey) {
 
   // ---- "Filled" tab: Name, Status, IP, MAC, OS version, host IP. A VM without an IP gets it from the uploaded MAC mapping files.
   const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-  const filledRows = async (req, q, limit, offset) => {
+  // The same VM can be stored twice (two server entries for one vCenter, ...): the tab shows it once, see utils/filledDedup.js for the rule and the keep order. The universe is the rows of the chosen server (all servers
+  // without the Server filter); it is deduplicated FIRST (one query, once per request: { kept: the ids of the copies that are shown, duplicates: how many copies are left out }) and every other filter (status, IP,
+  // search ...) is applied to those ids only, so a filter cannot bring back the copy that lost. ONE VM asked for by its id (the Add-to-inventory dialog) is never deduplicated. Nothing is deleted.
+  const dedupe = async (serverId) => {
+    const id = serverId ? parseInt(serverId, 10) : null;
+    const { rows: [r] } = await db.query(`SELECT COALESCE(array_agg(id) FILTER (WHERE dd_rn = 1), '{}') AS kept, COUNT(*) FILTER (WHERE dd_rn > 1)::int AS duplicates FROM (${rankedSql(T.view, T.serversTable, id ? 1 : null)}) k`, id ? [id] : []);
+    return r;
+  };
+  const filledRows = async (req, q, limit, offset, dedup) => {
     const { sql, p } = where(q); const w = [sql, 'NOT is_template'];
+    if (!q.vm_id) { p.push((dedup || await dedupe(q.server_id)).kept); w.push(`id = ANY($${p.length}::bigint[])`); }
     const empty = "(ip_address IS NULL OR ip_address = '')";
     if (q.ip === 'missing') w.push(empty); else if (q.ip === 'mapped') w.push("ip_source = 'mac_mapping'"); else if (q.ip === 'discovered') w.push(`NOT ${empty} AND ip_source IS NULL`);
     const base = `FROM (${T.view}) t WHERE ${w.join(' AND ')}`;
     const total = (await db.query(`SELECT COUNT(*)::int n ${base}`, p)).rows[0].n;
-    const rows = (await db.query(`SELECT * ${base} ORDER BY lower(name)${limit ? ` LIMIT ${limit} OFFSET ${offset}` : ''}`, p)).rows;
+    const rows = (await db.query(`SELECT * ${base} ORDER BY lower(name), id${limit ? ` LIMIT ${limit} OFFSET ${offset}` : ''}`, p)).rows;
 
     // Not saved yet (discovery has not run since the file was uploaded, nobody pressed Update): show what the mapping says, marked as pending.
     const map = await require('./macMappingController').lookupMacs(rows.filter((r) => !r.ip_address).flatMap((r) => r.mac_addresses || []));
@@ -321,17 +331,30 @@ module.exports = function buildDiscoveryController(typeKey) {
   const filled = async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
-    const { rows, total } = await filledRows(req, req.query, pageSize, (page - 1) * pageSize);
-    const [s] = (await db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE ip_source IS NULL AND ip_address <> '' AND ip_address IS NOT NULL)::int AS discovered,
-      COUNT(*) FILTER (WHERE ip_source = 'mac_mapping')::int AS from_mapping, COUNT(*) FILTER (WHERE ip_address IS NULL OR ip_address = '')::int AS missing FROM (${T.view}) t WHERE NOT is_template`)).rows;
-    // The states the Status filter offers: the ones that exist (with their counts) for the chosen server, whatever the other filters say, so the list does not shrink while filtering.
-    const sw = where({ server_id: req.query.server_id });
-    const states = (await db.query(`SELECT state, COUNT(*)::int AS n FROM (${T.view}) t WHERE ${sw.sql} AND NOT is_template AND state IS NOT NULL AND state <> '' GROUP BY state ORDER BY n DESC, state`, sw.p)).rows;
-    res.json({ rows, total, page, pageSize, summary: s, states, pending: rows.filter((r) => r.pending).length });
+    // The rows, the tiles, the Status counts and the duplicates count are over the same VMs: the chosen server's (every server without the Server filter), each VM once (the ids in dedup.kept), whatever the other
+    // filters say. The states are the ones the Status filter offers, with their counts: they do not shrink while filtering. duplicates: the copies left out (same name and same MAC addresses / IP address).
+    const dedup = await dedupe(req.query.server_id);
+    const { rows, total } = await filledRows(req, req.query, pageSize, (page - 1) * pageSize, dedup);
+    const { states, ...summary } = (await db.query(`WITH s AS MATERIALIZED (SELECT state, ip_address, ip_source FROM (${T.view}) t WHERE NOT is_template AND id = ANY($1::bigint[]))
+      SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE ip_source IS NULL AND ip_address <> '' AND ip_address IS NOT NULL)::int AS discovered,
+        COUNT(*) FILTER (WHERE ip_source = 'mac_mapping')::int AS from_mapping, COUNT(*) FILTER (WHERE ip_address IS NULL OR ip_address = '')::int AS missing,
+        (SELECT COALESCE(json_agg(json_build_object('state', g.state, 'n', g.n) ORDER BY g.n DESC, g.state), '[]'::json) FROM (SELECT state, COUNT(*)::int AS n FROM s WHERE state IS NOT NULL AND state <> '' GROUP BY state) g) AS states
+      FROM s`, [dedup.kept])).rows[0];
+    const { duplicates } = dedup;
+    res.json({ rows, total, page, pageSize, summary, states, duplicates, pending: rows.filter((r) => r.pending).length });
   };
 
   const filledApply = async (req, res) => {
-    const r = await require('./macMappingController').fillVmIps(T.vmsTable, req.body && req.body.server_id ? parseInt(req.body.server_id, 10) : null);
+    const serverId = req.body && req.body.server_id ? parseInt(req.body.server_id, 10) : null;
+    const done = await require('./macMappingController').fillVmIps(T.vmsTable, serverId, true);
+    // Every stored row is updated (a copy that the tab leaves out may become the shown one later, and must already have its IP), but the numbers say what happened to the VMs the tab lists, so the message agrees
+    // with the tiles; not_listed is how many other stored rows (left-out copies, Proxmox templates) were updated as well.
+    const ids = done.ids || { filled: [], changed: [], cleared: [] }; const touched = ids.filled.length + ids.changed.length + ids.cleared.length;
+    let shown = new Set();
+    if (touched) shown = new Set((await dedupe(serverId)).kept.map(String));
+    const on = (list) => list.filter((id) => shown.has(String(id))).length;
+    const r = { filled: on(ids.filled), changed: on(ids.changed), cleared: on(ids.cleared) };
+    r.not_listed = touched - r.filled - r.changed - r.cleared;
     audit(req, 'fill_ips', typeKey, null, r);
     res.json(r);
   };

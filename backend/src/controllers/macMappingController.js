@@ -115,19 +115,20 @@ exports.macKeyOf = macKeyOf;
 /**
  * Fills the empty IP addresses of discovered VMs from the MAC mapping files, and keeps earlier fills current (an IP that came from the mapping
  * follows the mapping: changed when a newer file says otherwise, removed when no file knows the MAC any more). A discovered IP is never touched.
- * `table` is a trusted constant ('vmware_vms' | 'proxmox_vms'). Resolves to { filled, changed, cleared }.
+ * `table` is a trusted constant ('vmware_vms' | 'proxmox_vms'). Resolves to { filled, changed, cleared }; with `detail` also { ids: { filled, changed, cleared } }, the ids of the rows (the Filled tab counts only the
+ * rows it lists).
  */
-exports.fillVmIps = async (table, serverId) => {
+exports.fillVmIps = async (table, serverId, detail) => {
   const where = serverId ? 'AND server_id = $1' : '';
   const { rows } = await db.query(
     `SELECT id, ip_address, ip_source, mac_addresses FROM ${table}
      WHERE (ip_address IS NULL OR ip_address = '' OR ip_source = 'mac_mapping') AND cardinality(mac_addresses) > 0 ${where}`, serverId ? [serverId] : []);
   if (!rows.length) return { filled: 0, changed: 0, cleared: 0 };
   const map = await exports.lookupMacs(rows.flatMap((r) => r.mac_addresses));
-  const set = []; const clear = []; let filled = 0; let changed = 0;
+  const set = []; const clear = []; let filled = 0; let changed = 0; const ids = { filled: [], changed: [], cleared: clear };
   for (const r of rows) {
     const hit = r.mac_addresses.map((m) => map.get(macKeyOf(m))).find(Boolean);
-    if (hit) { if (r.ip_address !== hit.ip) { set.push([r.id, hit.ip]); if (r.ip_source === 'mac_mapping') changed++; else filled++; } }
+    if (hit) { if (r.ip_address !== hit.ip) { set.push([r.id, hit.ip]); if (r.ip_source === 'mac_mapping') { changed++; ids.changed.push(r.id); } else { filled++; ids.filled.push(r.id); } } }
     else if (r.ip_source === 'mac_mapping') clear.push(r.id);
   }
   for (let i = 0; i < set.length; i += 1000) {
@@ -135,5 +136,5 @@ exports.fillVmIps = async (table, serverId) => {
     await db.query(`UPDATE ${table} v SET ip_address = t.ip, ip_source = 'mac_mapping' FROM unnest($1::bigint[], $2::text[]) AS t(id, ip) WHERE v.id = t.id`, [b.map((x) => x[0]), b.map((x) => x[1])]);
   }
   if (clear.length) await db.query(`UPDATE ${table} SET ip_address = NULL, ip_source = NULL WHERE id = ANY($1::bigint[])`, [clear]);
-  return { filled, changed, cleared: clear.length };
+  return { filled, changed, cleared: clear.length, ...(detail ? { ids } : {}) };
 };

@@ -130,6 +130,7 @@ function FilledTab({ type, servers }) {
     catch (e) { message.error(errMsg(e)); } finally { setApplying(false); }
   };
   const s = d?.summary;
+  const dupNote = d?.duplicates > 0 && <Tooltip title="Same name and the same MAC addresses (or the same IP address when there is no MAC address). Only the better-documented copy is listed; nothing is deleted."><span tabIndex={0} style={{ color: 'var(--muted)', fontSize: 12 }}>{d.duplicates} duplicate {d.duplicates === 1 ? 'entry' : 'entries'} ignored</span></Tooltip>;
   return (<>
     {s && <div className="stat-grid"><Stat label="VMs" value={s.total} /><Stat label="IP from discovery" value={s.discovered} /><Stat label="IP from MAC mapping" value={s.from_mapping} tone={s.from_mapping ? 'good' : ''} /><Stat label="Still without IP" value={s.missing} tone={s.missing ? 'warn' : 'good'} /></div>}
     {d?.pending > 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`${d.pending} VM(s) on this page can get an IP from the MAC mapping files.`} description={canWrite ? 'They are shown below as pending. Press "Update from MAC mapping" to save them (it also happens after every discovery).' : 'They are saved after the next discovery, or when someone with write access presses Update.'} />}
@@ -144,7 +145,7 @@ function FilledTab({ type, servers }) {
       <Button icon={<DownloadOutlined />} onClick={() => download(`/${type}/filled/csv`, `${type}-filled.csv`, Object.fromEntries(Object.entries(f).filter(([, v]) => v)))}>Export CSV</Button>
     </div>
     <Table rowKey="id" size="small" loading={loading} dataSource={d?.rows || []} scroll={{ x: 'max-content' }}
-      pagination={{ current: page, pageSize: size, total: d?.total || 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], onChange: (p, sz) => { setPage(p); setSize(sz); } }}
+      pagination={{ current: page, pageSize: size, total: d?.total || 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], showTotal: dupNote ? () => dupNote : undefined, onChange: (p, sz) => { setPage(p); setSize(sz); } }}
       columns={[
         { title: 'Name', dataIndex: 'name', render: (v) => <b>{v}</b> },
         { title: 'Status', dataIndex: 'state', render: (v) => stateTag(v) },

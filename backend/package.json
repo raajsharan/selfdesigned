@@ -31,7 +31,8 @@
     "test:windows-transport": "node --test test/windows-transport.test.js",
     "test:agent-playbooks": "node --test test/agent-playbooks.test.js",
     "test:agents": "node --test test/windows-transport.test.js test/agent-playbooks.test.js",
-    "test:overview": "node --test --test-concurrency=1 test/overview-dashboard.test.js"
+    "test:overview": "node --test --test-concurrency=1 test/overview-dashboard.test.js",
+    "test:filled-dedup": "node --test --test-concurrency=1 test/filled-dedup.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
