@@ -1,8 +1,11 @@
-// ManageEngine agent: picks the setup files for an asset's location, validates them, then runs backend/ansible/me_agent.yml.
+// ManageEngine agent: picks the setup files for an asset's location, validates them, then runs the install or the check on the asset.
+// A Linux asset is reached over direct SSH (linuxAgents.js: no Ansible and no Python on the asset, as the reference project does it);
+// AGENT_LINUX_TRANSPORT=ansible goes back to the Linux play of backend/ansible/me_agent.yml. A Windows asset runs that file's Windows play.
 const path = require('path');
 const { bad } = require('../utils/httpError');
 const { windowsDir, linuxDir, serverFile } = require('./ansibleRunner');
 const { runOnAsset } = require('./windowsTransport');
+const linux = require('./linuxAgents');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/me_agent.yml');
 const ARGS = /^[A-Za-z0-9 _./:=\\-]{0,100}$/;
@@ -77,7 +80,9 @@ function deployVars(cfg, mode, t) {
 async function runAsset(t, password, cfg, mode) {
   let vars;
   try { vars = deployVars(cfg, mode, t); } catch (e) { return { kind: 'failed', msg: e.message, log: '' }; }
-  const r = await runOnAsset({ playbook: PLAYBOOK, marker: 'ME_RESULT', asset: { host: t.host, os: t.os, username: t.username, password }, vars });
+  const r = t.os !== 'windows' && linux.transport() === 'ssh'
+    ? await linux.me({ host: t.host, username: t.username, password, vars })
+    : await runOnAsset({ playbook: PLAYBOOK, marker: 'ME_RESULT', asset: { host: t.host, os: t.os, username: t.username, password }, vars });
   if (!r.detail) return r;
   const c = CHECK[t.os];
   const detail = { binary: { path: at(c.binaries, r.detail.binidx), found: r.detail.binary === 'found' }, service: { name: at(c.services, r.detail.svcidx), state: r.detail.service } };

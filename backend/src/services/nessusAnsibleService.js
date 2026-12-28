@@ -1,10 +1,13 @@
-// Nessus Agent: validates the install settings, then runs backend/ansible/nessus_agent.yml on one asset.
+// Nessus Agent: validates the install settings, then installs or checks the agent on one asset.
+// A Linux asset is reached over direct SSH (linuxAgents.js: no Ansible and no Python on the asset, as the reference project does it);
+// AGENT_LINUX_TRANSPORT=ansible goes back to the Linux play of backend/ansible/nessus_agent.yml. A Windows asset runs that file's Windows play.
 //   Linux:   Tenable's one-line install command (curl is installed first when missing); it installs the agent and links it to Tenable.
 //   Windows: the setup file (.msi or .exe) uploaded in Install settings is copied to the box, installed, then linked.
 const path = require('path');
 const { bad } = require('../utils/httpError');
 const { windowsDir, serverFile } = require('./ansibleRunner');
 const { runOnAsset } = require('./windowsTransport');
+const linux = require('./linuxAgents');
 
 const PLAYBOOK = path.resolve(__dirname, '../../ansible/nessus_agent.yml');
 const CLOUD_HOST = 'sensor.cloud.tenable.com';
@@ -38,7 +41,11 @@ function deployVars(cfg, mode, win) {
 
 /** `asset` = { host, os, username, password }. Resolves like runPlaybook; a Windows asset is reached over WinRM, or over SSH when WinRM does not answer. */
 const runAsset = (asset, cfg, mode) => {
-  try { return runOnAsset({ playbook: PLAYBOOK, marker: 'NESSUS_RESULT', asset, vars: deployVars(cfg, mode, asset.os === 'windows'), secrets: [cfg.linking_key] }); }
+  try {
+    const vars = deployVars(cfg, mode, asset.os === 'windows');
+    if (asset.os !== 'windows' && linux.transport() === 'ssh') return linux.nessus({ host: asset.host, username: asset.username, password: asset.password, vars, secrets: [cfg.linking_key] });
+    return runOnAsset({ playbook: PLAYBOOK, marker: 'NESSUS_RESULT', asset, vars, secrets: [cfg.linking_key] });
+  }
   catch (e) { return Promise.resolve({ kind: 'failed', msg: e.message, log: '' }); }
 };
 

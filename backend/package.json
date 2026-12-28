@@ -30,7 +30,8 @@
     "test:login-fields": "node --test test/login-fields.test.js",
     "test:windows-transport": "node --test test/windows-transport.test.js",
     "test:agent-playbooks": "node --test test/agent-playbooks.test.js",
-    "test:agents": "node --test test/windows-transport.test.js test/agent-playbooks.test.js",
+    "test:agents": "node --test test/windows-transport.test.js test/agent-playbooks.test.js test/linux-ssh-agents.test.js",
+    "test:linux-ssh": "node --test --test-concurrency=1 test/linux-ssh-agents.test.js",
     "test:overview": "node --test --test-concurrency=1 test/overview-dashboard.test.js",
     "test:filled-dedup": "node --test --test-concurrency=1 test/filled-dedup.test.js",
     "test:me-field": "node --test --test-concurrency=1 test/me-agent-field.test.js"
@@ -48,6 +49,7 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.5.0",
     "pg": "^8.12.0",
+    "ssh2": "^1.17.0",
     "swagger-ui-express": "^5.0.1"
   }
 }
