@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import useServerTable from '../../components/useServerTable';
 import PageHeader from '../../components/PageHeader';
 
-const ACTIONS = ['login', 'login_failed', 'create', 'update', 'delete', 'import', 'export', 'view_password', 'decommission', 'reactivate', 'restore', 'purge', 'backup', 'migration_status'];
+const ACTIONS = ['login', 'login_failed', 'create', 'update', 'delete', 'import', 'export', 'view_password', 'export_passwords', 'decommission', 'reactivate', 'restore', 'purge', 'backup', 'migration_status'];
 export default function AuditLogs() {
   const t = useServerTable('/audit', {}, 50);
   return (

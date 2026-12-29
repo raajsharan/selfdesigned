@@ -34,7 +34,9 @@
     "test:linux-ssh": "node --test --test-concurrency=1 test/linux-ssh-agents.test.js",
     "test:overview": "node --test --test-concurrency=1 test/overview-dashboard.test.js",
     "test:filled-dedup": "node --test --test-concurrency=1 test/filled-dedup.test.js",
-    "test:me-field": "node --test --test-concurrency=1 test/me-agent-field.test.js"
+    "test:me-field": "node --test --test-concurrency=1 test/me-agent-field.test.js",
+    "test:password-export-pure": "node --test test/password-export-pure.test.js",
+    "test:password-export": "node --test --test-concurrency=1 test/password-export.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

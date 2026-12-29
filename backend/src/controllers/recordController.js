@@ -14,6 +14,7 @@ const meField = require('../services/meAgentState');
 const hostRename = require('../services/hostnameRenameService');
 const registerDiscovery = require('../services/discoveryRegistrationService');
 const { unionSql } = require('../utils/inventoryUnion');
+const passwordExport = require('../services/passwordExportService');
 
 const { KEY_RE } = require('../services/pageService');
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -340,6 +341,21 @@ exports.exportCsv = async (req, res) => {
   const fs = plainFields(req.page);
   sendCsv(res, `${req.page.slug}-${new Date().toISOString().slice(0, 10)}.csv`, [...fs.map((f) => ({ key: f.key, label: f.label })), { key: '_state', label: 'Decommissioned' }],
     rows.map((r) => ({ ...r.data, _state: r.is_decommissioned ? 'Yes' : '' })));
+};
+
+/**
+ * The records of the page (with the list's current filters) as an Excel file that holds the SAVED PASSWORDS in plain text. The route needs the same permission as revealing a
+ * password. The export is written to the audit log first and is refused when that fails; the file is never kept on the server. See services/passwordExportService.js.
+ */
+exports.exportPasswordsXlsx = async (req, res) => {
+  const page = req.page;
+  if (!passwordExport.hasPasswords(page)) throw bad('This page has no password field, so there is nothing to export with passwords. Use Export CSV.');
+  const { where, params } = buildWhere(page, { ...req.query, show: req.query.show || 'all' });
+  const { rows } = await db.query(`SELECT r.* FROM inventory_records r WHERE ${where} ORDER BY r.id LIMIT ${passwordExport.MAX_ROWS + 1}`, params);
+  const filtered = Object.entries(req.query).some(([k, v]) => v !== '' && v !== undefined && (k === 'q' || k.startsWith('f_')));
+  await passwordExport.sendWorkbook(req, res, [{ page, rows }], {
+    entity: `page:${page.slug}`, filename: `${page.slug}-with-passwords-${new Date().toISOString().slice(0, 10)}.xlsx`, meta: { filtered, show: req.query.show || 'all' },
+  });
 };
 
 // What an import file may hold: every field of the page, the password fields too (they are encrypted when saved and never shown again by the import).

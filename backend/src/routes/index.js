@@ -50,6 +50,7 @@ api.use('/report-builder', require('./reportBuilderRoutes'));
 api.use('/overview', require('./overviewRoutes'));   // the Overview Dashboard: gated by the 'overview' page, every figure again by the page it comes from
 api.use('/record-import', require('./recordImportRoutes'));
 api.use('/asset-transfer', require('./assetTransferRoutes'));
+api.use('/password-export', require('./passwordExportRoutes'));
 api.use('/reports/weekly-pivot', require('./weeklyPivotRoutes'));
 api.use('/reports/weekly-status', require('./weeklyStatusRoutes'));
 

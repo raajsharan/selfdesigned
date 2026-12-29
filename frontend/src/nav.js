@@ -2,7 +2,7 @@ import {
   DashboardOutlined, LayoutOutlined, StopOutlined, DeleteOutlined, SearchOutlined,
   SwapOutlined, SafetyCertificateOutlined, AppstoreOutlined, ToolOutlined, CloudOutlined, ClusterOutlined, BarChartOutlined,
   HeartOutlined, DiffOutlined, TeamOutlined, UserSwitchOutlined, SettingOutlined, FormOutlined, UnorderedListOutlined, BellOutlined,
-  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined, CloudServerOutlined, AreaChartOutlined,
+  SaveOutlined, AuditOutlined, BgColorsOutlined, ControlOutlined, ProfileOutlined, NumberOutlined, ApiOutlined, DatabaseOutlined, FontSizeOutlined, NodeIndexOutlined, PieChartOutlined, WindowsOutlined, FundOutlined, CloudUploadOutlined, RetweetOutlined, KeyOutlined, CloudServerOutlined, AreaChartOutlined,
 } from '@ant-design/icons';
 
 // key = page key used by the backend for access control.
@@ -38,6 +38,7 @@ export const NAV = [
     { key: 'admin-mac-mapping', label: 'MAC Mapping', path: '/admin/mac-mapping', icon: NodeIndexOutlined },
     { key: 'admin-import-records', label: 'Import Records', path: '/admin/import-records', icon: CloudUploadOutlined },
     { key: 'admin-asset-transfer', label: 'Asset Transfer', path: '/admin/asset-transfer', icon: RetweetOutlined },
+    { key: 'admin-export-passwords', label: 'Export Passwords', path: '/admin/export-passwords', icon: KeyOutlined },
     { key: 'admin-hostname-pattern', label: 'Hostname Naming', path: '/admin/hostname-pattern', icon: FontSizeOutlined },
     { key: 'admin-field-library', label: 'Field Library', path: '/admin/field-library', icon: DatabaseOutlined },
     { key: 'admin-users', label: 'Users', path: '/admin/users', icon: TeamOutlined },

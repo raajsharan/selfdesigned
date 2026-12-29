@@ -13,6 +13,9 @@ const records = {
   '/api/p/{slug}/records/{id}/secrets/{key}': { get: op('Reveal an encrypted password field (needs can_view_passwords)', { tags: ['Records'] }) },
   '/api/p/{slug}/records/import': { post: op('Excel import (?mode=preview|commit)', { tags: ['Records'] }) },
   '/api/p/{slug}/records/export': { get: op('CSV export', { tags: ['Records'] }) },
+  '/api/p/{slug}/records/export-with-passwords': { get: op('Excel export with the saved passwords in plain text (needs can_view_passwords; audited)', { tags: ['Records'] }) },
+  '/api/password-export/targets': { get: op('Records pages with a password field that the user may export (needs the page and can_view_passwords)', { tags: ['Records'] }) },
+  '/api/password-export/download': { get: op('Excel export of the saved passwords of several records pages (?slugs=a,b&show=all|active; audited)', { tags: ['Records'] }) },
   '/api/p/{slug}/records/bulk': { post: op('Bulk status / assign_tags / delete', { tags: ['Records'] }) },
 };
 module.exports = {

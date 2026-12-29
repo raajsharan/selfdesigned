@@ -32,6 +32,7 @@ data.use(authenticate, h(pages.loadPage));
 const kind = pages.byKind;
 data.get('/records', query('page').optional().isInt({ min: 1 }), query('pageSize').optional().isInt({ min: 1, max: 200 }), validate, kind({ records: h(records.list), view: h(records.viewList) }));
 data.get('/records/export', kind({ records: h(records.exportCsv), view: h(records.viewExport) }));
+data.get('/records/export-with-passwords', strict, requirePasswordAccess, kind({ records: h(records.exportPasswordsXlsx) }));   // Excel with the saved passwords in plain text: same permission as revealing one, audited
 data.get('/records/template', kind({ records: h(records.templateXlsx) }));
 data.get('/tag-info', query('department').isString().isLength({ min: 1, max: 128 }), validate, kind({ records: h(records.tagInfo) }));
 data.get('/check-ip', query('ip').isString().isLength({ max: 64 }), query('exclude').optional().isInt({ min: 1 }), validate, kind({ records: h(records.checkIp) }));

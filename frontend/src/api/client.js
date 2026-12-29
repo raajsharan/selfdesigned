@@ -72,4 +72,13 @@ export async function download(path, filename, params) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** The message of a failed download(): the server's JSON error arrives as a Blob there, so it is read first (otherwise only "Request failed with status code 403" is left). */
+export async function downloadErrMsg(e) {
+  const d = e?.response?.data;
+  if (typeof Blob !== 'undefined' && d instanceof Blob) {
+    try { return errMsg({ message: e.message, response: { status: e.response.status, data: JSON.parse(await d.text()) } }); } catch { /* not JSON: the generic message below */ }
+  }
+  return errMsg(e);
+}
+
 export default api;

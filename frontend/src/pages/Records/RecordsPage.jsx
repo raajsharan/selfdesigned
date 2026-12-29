@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { App, Button, Empty, Input, Modal, Popconfirm, Select, Space, Table, Tag } from 'antd';
-import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined, PlusOutlined, StopOutlined, UploadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined, KeyOutlined, PlusOutlined, StopOutlined, UploadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import api, { download, errMsg } from '../../api/client';
+import api, { download, downloadErrMsg, errMsg } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import PageHeader from '../../components/PageHeader';
 import { textCell } from '../../components/LongText';
@@ -37,13 +37,20 @@ function PasswordCell({ slug, record, fieldKey }) {
 }
 
 export default function RecordsPage({ page }) {
-  const { message, modal } = App.useApp(); const { canWrite, has } = useAuth();
+  const { message, modal } = App.useApp(); const { canWrite, has, user } = useAuth();
   const cfg = page.config; const base = `/p/${page.slug}`;
   const t = useServerTable(`${base}/records`, { show: 'active' }, cfg.table?.pageSize || 25);
   const [dd, setDd] = useState({}); const [opts, setOpts] = useState({});
   const [form, setForm] = useState({ open: false, record: null }); const [view, setView] = useState(null); const [imp, setImp] = useState(false); const [sel, setSel] = useState([]);
   const [decom, setDecom] = useState(null); const [reason, setReason] = useState('');
   const [sp, setSp] = useSearchParams();
+  // Excel export WITH the saved passwords: only for a user who may view passwords, only on a page that has a password field. The server checks both again and audits every export.
+  const canExportPasswords = !!(user?.can_view_passwords || user?.role === 'superadmin') && cfg.fields.some((f) => f.type === 'password');
+  const exportWithPasswords = () => modal.confirm({
+    title: 'Export with passwords?', okText: 'Export with passwords', okButtonProps: { danger: true }, cancelText: 'Cancel',
+    content: 'The Excel file will hold the saved passwords of the records in this list (with the filters now set) in plain text. Keep it safe, share it only with people who may see those passwords, and delete it when you no longer need it. This export is recorded in the audit log.',
+    onOk: () => download(`${base}/records/export-with-passwords`, `${page.slug}-with-passwords.xlsx`, Object.fromEntries(Object.entries(t.filters).filter(([, v]) => v))).catch(async (e) => { message.error(await downloadErrMsg(e)); }),
+  });
 
   const fields = useMemo(() => Object.fromEntries(cfg.fields.map((f) => [f.key, f])), [cfg]);
   const roleField = (role) => cfg.fields.find((f) => f.role === role);
@@ -117,6 +124,7 @@ export default function RecordsPage({ page }) {
         extra={<>
           {has('admin-pages') && <Link to={`/admin/pages/${page.slug}`}><Button>Edit layout</Button></Link>}
           <Button icon={<DownloadOutlined />} onClick={() => download(`${base}/records/export`, `${page.slug}.csv`, Object.fromEntries(Object.entries(t.filters).filter(([, v]) => v)))}>Export CSV</Button>
+          {canExportPasswords && <Button icon={<KeyOutlined />} onClick={exportWithPasswords}>Export with passwords</Button>}
           {canWrite && <Button icon={<UploadOutlined />} onClick={() => setImp(true)}>Import Excel</Button>}
           {canWrite && <Button type="primary" icon={<PlusOutlined />} disabled={!hasLayout} onClick={() => setForm({ open: true, record: null })}>Add record</Button>}
         </>} />

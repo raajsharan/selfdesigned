@@ -38,7 +38,7 @@ Changing a field's meaning later re-maps existing records automatically. Field *
 
 ### Also included
 
-* **Per-page records**: encrypted password fields, required and unique flags, conditional fields, Excel import with create / merge / error preview, CSV export (never includes passwords), bulk status / tags / delete, soft delete with recycle bin, global search across every field of every page
+* **Per-page records**: encrypted password fields, required and unique flags, conditional fields, Excel import with create / merge / error preview, CSV export (never includes passwords; users who may view passwords also get an Excel **Export with passwords**, audited), bulk status / tags / delete, soft delete with recycle bin, global search across every field of every page
 * **Decommission lifecycle**: immutable log (a database trigger blocks edits and deletes), reactivation refused if the tag or IP was reused meanwhile
 * **Migration tracker**: projects start with **no predefined tabs** (add your own, including custom ones), typed custom fields, inline editing, column show/hide and reorder, summary cards, overview, multi-sheet Excel import, sync from VMware discovery
 * **Discovery**: vSphere (REST) and Proxmox VE (API token): VM list, dashboard, drift, topology, stale VMs, MAC lookup, scheduled runs, one-click add to **any records page you choose**
@@ -96,6 +96,16 @@ After adding a source, check its SQL against a **throw-away database**: select e
 * **The preview writes nothing.** It lists how many records will move and which are blocked and why (a required field left empty, a unique value already used, an asset tag outside its department range, a value that cannot be converted), the mapping, the fields with no match and warnings (for example a password with no password field on the target, which moves with the record but cannot be viewed there). Blocked records stay where they are.
 * Each move shows as "Transferred from X to Y" on the record's Activity tab, with its earlier history copied across (marked `carried_over`, so they can also appear in Administration > Audit Logs), and as one summary entry in the audit log. A hypervisor host moved to a page that does not recognise it has its discovery switched off (the preview warns first); nessus and ManageEngine agent status rows follow the record.
 * API under `/api/asset-transfer`. Needs write permission and the page key. Test: `npm run test:asset-transfer`.
+
+### Export Passwords (Administration)
+
+The plain **Export CSV** of a Records page never includes passwords. Two Excel exports **with the saved passwords in plain text** exist for users who may view passwords (the `can_view_passwords` flag or the superadmin: the same gate as revealing one password):
+
+* **Export with passwords** (a button beside Export CSV on a Records page that has a password field, shown only to those users) exports the records of the list with the filters now set, after a confirmation. File: `<page>-with-passwords-<date>.xlsx`.
+* **Administration > Export Passwords** (`admin-export-passwords`) exports several Records pages into one workbook, one sheet per page (sheet names are made safe for Excel). The pages are listed live (a page designed later is there by itself): those with a password field that the user may open, with their record, password and decommissioned counts. Choose the pages and **All records** or **Without decommissioned**. File: `inventory-passwords-<date>.xlsx`. Needs the page key and `can_view_passwords`.
+* **The layout is the Import Excel template's** (a header row of field labels with `*` on required fields, a trailing Decommissioned column, a Notes sheet last), so a file can be imported back with Import Excel or Administration > Import Records: an empty password cell keeps the password a record already has. Every cell is text or a plain number, never a formula, so a password such as `=1+1`, `+x` or `007` comes out exactly as saved.
+* **Every export is audited first** (action `export_passwords`: who, from where, pages, record and password counts, filters; never a password) and **is refused when that entry cannot be written**. The file is built in memory, never stored on the server, and sent with `Cache-Control: no-store`. Downloads are rate-limited like a password reveal. At most 20,000 records go into one file; more is refused with a message (narrow the list or choose fewer pages). A password saved under another `ENCRYPTION_KEY` cannot be decrypted: its cell is left empty and the Notes sheet counts it.
+* APIs: `GET /api/p/:slug/records/export-with-passwords`, `GET /api/password-export/targets`, `GET /api/password-export/download?slugs=a,b&show=all|active`. Tests: `npm run test:password-export-pure` (no database) and `npm run test:password-export` (see Tests).
 
 ### Weekly Report: Pivot Table tab
 
@@ -194,6 +204,8 @@ The Report Builder has two suites. `npm run test:reports` (`test/report-sources.
 The Overview Dashboard has a pure suite (`npm run test:overview-pure`, no database) and an end-to-end suite (`npm run test:overview`, with `BASE_URL`, `TEST_EMAIL`, `TEST_PASSWORD` and `TEST_DB_NAME` of a server on a **throw-away database**; it plants pages, records, agent checks and discovery servers, and needs `RATE_LIMIT_LOGIN=1000`). Run it once per database: it plants rows and a second run on the same database counts them twice, so start a fresh throw-away database for each run.
 
 Import Records, Asset Transfer, the Weekly Report pivot and the Weekly Status report each have an end-to-end suite (`npm run test:record-import`, `npm run test:asset-transfer`, `npm run test:weekly-pivot`, `npm run test:weekly-status`). They create pages, users and records through the API, so run them only against a server on a **throw-away database**: `BASE_URL=http://localhost:<port> TEST_EMAIL=<superadmin> TEST_PASSWORD=<pw> TEST_DB_NAME=inv_<throwaway> npm run test:asset-transfer`. Each skips itself unless all four variables are set, and refuses a database name that does not start with `inv_` or `test`.
+
+The export with passwords has a suite that needs no database (`npm run test:password-export-pure`: the workbook, the sheet names, the audit entry written before the file is sent and the refusal when it cannot be written) and an end-to-end suite (`npm run test:password-export`, started like the ones above with `BASE_URL`, `TEST_EMAIL`, `TEST_PASSWORD` and `TEST_DB_NAME` of a throw-away database the server runs on).
 The Hyper-V pieces have pure suites: `npm run test:hyperv-pwsh` (the PowerShell transport) and `npm run test:hyperv-collect` (the WMI Collect Test service).
 
 ## Roles
