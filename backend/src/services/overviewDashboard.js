@@ -21,6 +21,7 @@ const { pageKey } = require('../config/pages');
 const { getSetting } = require('./settingsService');
 const { agentOs } = require('../utils/agentOs');
 const { proxmoxHostSql } = require('../utils/hostIp');
+const { proxmoxOsSql } = require('../utils/proxmoxOs');
 
 const EXCLUDED_STATUSES = ['NA', 'Not in Scope'];
 const NOT_SET = 'Not set';
@@ -216,7 +217,7 @@ const PLATFORMS = {
     on: "v.power_state = 'POWERED_ON'", off: "v.power_state = 'POWERED_OFF'", saved: 'FALSE', where: 'TRUE', ipSql: 'v.ip_address', hostLabel: 'vCenter / ESXi',
   },
   proxmox: {
-    label: 'Proxmox', server: 'proxmox_servers', vms: 'proxmox_vms', hostSql: `COALESCE(NULLIF(${proxmoxHostSql('v.remote', 'v.node')}, ''), 'Unknown')`, osSql: "COALESCE(NULLIF(v.os_type, ''), 'Unknown')",
+    label: 'Proxmox', server: 'proxmox_servers', vms: 'proxmox_vms', hostSql: `COALESCE(NULLIF(${proxmoxHostSql('v.remote', 'v.node')}, ''), 'Unknown')`, osSql: `COALESCE(${proxmoxOsSql('v.os_type', 'v.guest_os')}, 'Unknown')`,
     on: "v.status = 'running'", off: "v.status = 'stopped'", saved: 'FALSE', where: 'NOT v.is_template', ipSql: 'v.ip_address', hostLabel: 'Node',
     extra: ", COUNT(*) FILTER (WHERE v.type = 'qemu')::int AS qemu, COUNT(*) FILTER (WHERE v.type = 'lxc')::int AS lxc",
   },

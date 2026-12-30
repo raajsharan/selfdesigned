@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { requestJson } = require('../utils/http');
 const { decrypt } = require('../utils/crypto');
+const { agentOs, agentEnabled } = require('../utils/proxmoxOs');
 
 const NONE = '-';   // placeholder stored for a secret that is not known yet
 const secretOf = (enc) => { try { const v = enc ? decrypt(enc) : ''; return v && v !== NONE ? v : ''; } catch { return ''; } };
@@ -397,7 +398,7 @@ async function fetchPdmInventory(server) {
     const snaps = ((await pve(server, `${base}/snapshot${g.node ? `?node=${encodeURIComponent(g.node)}` : ''}`, true)) || []).filter((s) => s.name !== 'current');
     return {
       remote: String(remote || '').slice(0, 128), vmid: g.vmid, type: kind, name: g.name || cfg.name || cfg.hostname || null, node: g.node || null, status: g.status, ip_address: ip,
-      guest_hostname: kind === 'lxc' && cfg.hostname ? String(cfg.hostname).slice(0, 255) : null, mac_addresses: macs, os_type: cfg.ostype || null,
+      guest_hostname: kind === 'lxc' && cfg.hostname ? String(cfg.hostname).slice(0, 255) : null, mac_addresses: macs, os_type: cfg.ostype || null, guest_os: null,
       cpu_count: g.maxcpu || null, memory_mb: g.maxmem ? Math.round(g.maxmem / 1048576) : null, disk_gb: g.maxdisk ? Math.round((g.maxdisk / 1073741824) * 10) / 10 : null,
       tags: Array.isArray(g.tags) ? g.tags.join(';') || null : g.tags || null, is_template: !!g.template, uptime_s: guestUptime(g.status, g.uptime), pool: guestPool(g.pool),
       snapshots: snaps.map((s) => ({ name: s.name, description: s.description || null, created_at: s.snaptime ? new Date(s.snaptime * 1000) : null })),
@@ -409,6 +410,16 @@ async function fetchPdmInventory(server) {
   vms.nodes = await pdmNodes(server, remotes, pve, warnings, notes).catch(() => null);   // (it adds one line to the warnings when the login may not read the routes of the node addresses)
   if (Array.isArray(vms.nodes)) vms.nodes = vms.nodes.map((n) => (n.ip_address || !notes.has(`${n.remote}\u0001${n.node}`) ? n : { ...n, ip_note: notes.get(`${n.remote}\u0001${n.node}`) }));
   return vms;
+}
+
+/**
+ * The operating system the QEMU guest agent reports for a running QEMU guest (agent/get-osinfo): "Windows Server 2019 Standard", "Ubuntu 22.04.3 LTS". Best effort, null when the guest is not running,
+ * its agent is not switched on in the config (a call could only fail, and wait), or the agent does not answer: the page then shows the OS Type setting in words, and a stopped guest keeps what it said while it ran
+ * (see the upsert). `get` reads one route softly. A Datacenter Manager has no agent route, and a container has no agent.
+ */
+async function readGuestOs(get, kind, status, cfg, node, vmid) {
+  if (kind !== 'qemu' || status !== 'running' || !agentEnabled(cfg && cfg.agent)) return null;
+  try { return agentOs(await get(`/nodes/${node}/qemu/${vmid}/agent/get-osinfo`)); } catch { return null; }
 }
 
 async function fetchInventory(server) {
@@ -431,10 +442,11 @@ async function fetchInventory(server) {
     }
     let hostname = kind === 'lxc' ? cfg.hostname || null : null;
     if (!hostname && kind === 'qemu' && r.status === 'running') { const hn = await pve(server, `/nodes/${r.node}/qemu/${r.vmid}/agent/get-host-name`, true); hostname = (hn && hn.result && hn.result['host-name']) || null; }   // needs qemu-guest-agent
+    const guestOs = await readGuestOs((p) => pve(server, p, true), kind, r.status, cfg, r.node, r.vmid);   // needs qemu-guest-agent, like the address and the host name above
     const snaps = ((await pve(server, `/nodes/${r.node}/${kind}/${r.vmid}/snapshot`, true)) || []).filter((s) => s.name !== 'current');
     return {
       vmid: r.vmid, type: kind, name: r.name || cfg.hostname || null, node: r.node, status: r.status, ip_address: ip, guest_hostname: hostname ? String(hostname).slice(0, 255) : null, mac_addresses: macs,
-      os_type: cfg.ostype || null, cpu_count: r.maxcpu || null, memory_mb: r.maxmem ? Math.round(r.maxmem / 1048576) : null,
+      os_type: cfg.ostype || null, guest_os: guestOs, cpu_count: r.maxcpu || null, memory_mb: r.maxmem ? Math.round(r.maxmem / 1048576) : null,
       disk_gb: r.maxdisk ? Math.round((r.maxdisk / 1073741824) * 10) / 10 : null, tags: r.tags || null, is_template: !!r.template, uptime_s: guestUptime(r.status, r.uptime), pool: guestPool(r.pool),
       snapshots: snaps.map((s) => ({ name: s.name, description: s.description || null, created_at: s.snaptime ? new Date(s.snaptime * 1000) : null })),
     };
@@ -457,13 +469,13 @@ async function discover(serverId) {
     await db.withTx(async (c) => {
       for (const v of vms) {
         const { rows: r } = await c.query(
-          `INSERT INTO proxmox_vms (server_id, vmid, type, name, node, status, ip_address, mac_addresses, os_type, cpu_count, memory_mb, disk_gb, tags, is_template, snapshot_count, guest_hostname, remote, uptime_s, pool, last_seen)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, now())
+          `INSERT INTO proxmox_vms (server_id, vmid, type, name, node, status, ip_address, mac_addresses, os_type, cpu_count, memory_mb, disk_gb, tags, is_template, snapshot_count, guest_hostname, remote, uptime_s, pool, guest_os, last_seen)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, now())
            ON CONFLICT (server_id, remote, vmid, type) DO UPDATE SET name = EXCLUDED.name, node = EXCLUDED.node, status = EXCLUDED.status,
              ip_address = COALESCE(EXCLUDED.ip_address, proxmox_vms.ip_address), ip_source = CASE WHEN EXCLUDED.ip_address IS NOT NULL THEN NULL ELSE proxmox_vms.ip_source END, mac_addresses = EXCLUDED.mac_addresses, os_type = EXCLUDED.os_type, cpu_count = EXCLUDED.cpu_count,
-             memory_mb = EXCLUDED.memory_mb, disk_gb = EXCLUDED.disk_gb, tags = EXCLUDED.tags, is_template = EXCLUDED.is_template, snapshot_count = EXCLUDED.snapshot_count, guest_hostname = COALESCE(EXCLUDED.guest_hostname, proxmox_vms.guest_hostname), uptime_s = EXCLUDED.uptime_s, pool = EXCLUDED.pool, last_seen = now()
+             memory_mb = EXCLUDED.memory_mb, disk_gb = EXCLUDED.disk_gb, tags = EXCLUDED.tags, is_template = EXCLUDED.is_template, snapshot_count = EXCLUDED.snapshot_count, guest_hostname = COALESCE(EXCLUDED.guest_hostname, proxmox_vms.guest_hostname), uptime_s = EXCLUDED.uptime_s, pool = EXCLUDED.pool, guest_os = COALESCE(EXCLUDED.guest_os, proxmox_vms.guest_os), last_seen = now()
            RETURNING id`,
-          [serverId, v.vmid, v.type, v.name, v.node, v.status, v.ip_address, v.mac_addresses, v.os_type, v.cpu_count, v.memory_mb, v.disk_gb, v.tags, v.is_template, v.snapshots.length, v.guest_hostname, v.remote || '', v.uptime_s ?? null, v.pool ?? null]);
+          [serverId, v.vmid, v.type, v.name, v.node, v.status, v.ip_address, v.mac_addresses, v.os_type, v.cpu_count, v.memory_mb, v.disk_gb, v.tags, v.is_template, v.snapshots.length, v.guest_hostname, v.remote || '', v.uptime_s ?? null, v.pool ?? null, v.guest_os ?? null]);
         await c.query('DELETE FROM proxmox_snapshots WHERE vm_id = $1', [r[0].id]);
         for (const s of v.snapshots) await c.query('INSERT INTO proxmox_snapshots (vm_id, name, description, created_at) VALUES ($1,$2,$3,$4)', [r[0].id, s.name, s.description, s.created_at]);
       }
@@ -496,4 +508,4 @@ async function discover(serverId) {
 
 async function test(server) { await pve(server, '/version'); return true; }
 module.exports = { discover: require('./discoveryRunning').track('proxmox', discover), test,
-  _internals: { validIpv4, pickNetworkIp, clusterIps, remoteHostname, parseRemoteNodes, remoteConfigIp, fillPveIps, fillPdmIps, fillPdmClusterIps, keepKnownIps, nodeRow, IP_RANK, IP_KEEP_MS, pveNodes, pdmNodes, addressWarning, failedRemoteIds } };   // for the tests
+  _internals: { validIpv4, pickNetworkIp, clusterIps, remoteHostname, parseRemoteNodes, remoteConfigIp, fillPveIps, fillPdmIps, fillPdmClusterIps, keepKnownIps, nodeRow, IP_RANK, IP_KEEP_MS, pveNodes, pdmNodes, addressWarning, failedRemoteIds, readGuestOs } };   // for the tests

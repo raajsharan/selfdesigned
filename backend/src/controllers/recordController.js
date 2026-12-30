@@ -11,6 +11,7 @@ const decommissionSvc = require('../services/decommissionService');
 const { validateTag, nextFreeTags, getRange, formatTag } = require('../services/tagRangeService');
 const { ROLE_COLUMNS, promote, roleKeys, isSystemField } = require('../services/pageService');
 const meField = require('../services/meAgentState');
+const { proxmoxOsSql } = require('../utils/proxmoxOs');
 const hostRename = require('../services/hostnameRenameService');
 const registerDiscovery = require('../services/discoveryRegistrationService');
 const { unionSql } = require('../utils/inventoryUnion');
@@ -276,7 +277,7 @@ exports.integrations = async (req, res) => {
   if (has('vmware')) out.vmware = (await db.query(
     'SELECT name, power_state, ip_address, guest_os, tools_status, host_name, cluster, last_seen FROM vmware_vms WHERE ip_address = $1 OR lower(name) = ANY($2) ORDER BY last_seen DESC LIMIT 5', [ip, names])).rows;
   if (has('proxmox')) out.proxmox = (await db.query(
-    'SELECT name, status, ip_address, os_type, node, last_seen FROM proxmox_vms WHERE ip_address = $1 OR lower(name) = ANY($2) ORDER BY last_seen DESC LIMIT 5', [ip, names])).rows;
+    `SELECT name, status, ip_address, ${proxmoxOsSql('os_type', 'guest_os')} AS os_type, node, last_seen FROM proxmox_vms WHERE ip_address = $1 OR lower(name) = ANY($2) ORDER BY last_seen DESC LIMIT 5`, [ip, names])).rows;
   if (has('tenable')) out.tenable = (await db.query(
     'SELECT hostname, ip_address, os, critical, high, medium, low, last_seen FROM tenable_assets WHERE ip_address = $1 OR lower(hostname) = ANY($2) ORDER BY id DESC LIMIT 1', [ip, names])).rows[0] || null;
   if (has('nessus-status')) out.nessus = (await db.query('SELECT installed, version, last_checked_at FROM nessus_status WHERE source = $1 AND asset_id = $2', [req.page.slug, req.params.id])).rows[0] || null;

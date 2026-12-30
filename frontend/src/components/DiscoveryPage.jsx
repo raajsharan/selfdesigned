@@ -169,7 +169,7 @@ const lines = (list) => (list && list.length ? list.map((x) => <div key={x}>{x}<
 function MacLookupTab({ type, servers }) {
   const { message } = App.useApp();
   const empty = { q: '', match: undefined, power: undefined, host: '', server_id: undefined };
-  const [draft, setDraft] = useState(empty); const [f, setF] = useState(empty);   // the filters apply with Search / Enter
+  const [draft, setDraft] = useState(empty); const [f, setF] = useState(empty);   // f: the filters in force. The dropdowns apply at once; the text boxes with Search / Enter, or at once when they are emptied
   const [d, setD] = useState(null); const [loading, setLoading] = useState(false); const [page, setPage] = useState(1); const [size, setSize] = useState(50);
   const clean = (x) => Object.fromEntries(Object.entries(x).filter(([, v]) => v));
   const load = useCallback(() => {
@@ -177,7 +177,9 @@ function MacLookupTab({ type, servers }) {
     return api.get(`/${type}/mac-table`, { params: { page, pageSize: size, ...clean(f) } }).then((r) => setD(r.data)).catch((e) => message.error(errMsg(e))).finally(() => setLoading(false));
   }, [type, f, page, size, message]);
   useEffect(() => { load(); }, [load]);
-  const search = () => { setPage(1); setF({ ...draft, q: draft.q.trim(), host: draft.host.trim() }); };
+  const apply = (patch) => { const nx = { ...draft, ...patch }; setDraft(nx); setPage(1); setF({ ...nx, q: nx.q.trim(), host: nx.host.trim() }); };
+  const search = () => apply({});
+  const typed = (key) => (e) => { const v = e.target.value; if (v === '' && f[key]) apply({ [key]: '' }); else setDraft({ ...draft, [key]: v }); };   // emptying a box (the x, or the last character) removes its filter
   const s = d?.summary;
   const cols = [
     { title: 'VM Name', dataIndex: 'name', render: (v) => <b>{v}</b> },
@@ -199,11 +201,11 @@ function MacLookupTab({ type, servers }) {
     {s && s.entries === 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="No MAC mapping file has been uploaded yet." description="Upload CSV / XLSX files under Administration > MAC Mapping to see the mapped IP, LAN and VLAN of each VM here." />}
     <div className="toolbar" style={{ flexWrap: 'wrap' }}>
       <b>{d ? `${d.total.toLocaleString()} VMs` : ''}</b><div className="grow" />
-      <Input allowClear prefix={<SearchOutlined />} placeholder="Search name, IP, MAC..." style={{ width: 230 }} value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })} onPressEnter={search} />
-      <Select allowClear placeholder="Match" style={{ width: 130 }} value={draft.match} onChange={(v) => setDraft({ ...draft, match: v })} options={[{ value: 'matched', label: 'Matched' }, { value: 'unmatched', label: 'Unmatched' }]} />
-      <Select allowClear placeholder="Power" style={{ width: 120 }} value={draft.power} onChange={(v) => setDraft({ ...draft, power: v })} options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />
-      <Select allowClear placeholder="Server" style={{ width: 150 }} value={draft.server_id} onChange={(v) => setDraft({ ...draft, server_id: v })} options={servers.map((x) => ({ value: x.id, label: x.name }))} />
-      <Input allowClear placeholder={type === 'vmware' ? 'ESXi Host IP...' : 'Node / host IP...'} style={{ width: 160 }} value={draft.host} onChange={(e) => setDraft({ ...draft, host: e.target.value })} onPressEnter={search} />
+      <Input allowClear prefix={<SearchOutlined />} placeholder="Search name, IP, MAC..." style={{ width: 230 }} value={draft.q} onChange={typed('q')} onPressEnter={search} />
+      <Select allowClear placeholder="Match" style={{ width: 130 }} value={draft.match} onChange={(v) => apply({ match: v })} options={[{ value: 'matched', label: 'Matched' }, { value: 'unmatched', label: 'Unmatched' }]} />
+      <Select allowClear placeholder="Power" style={{ width: 120 }} value={draft.power} onChange={(v) => apply({ power: v })} options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />
+      <Select allowClear placeholder="Server" style={{ width: 150 }} value={draft.server_id} onChange={(v) => apply({ server_id: v })} options={servers.map((x) => ({ value: x.id, label: x.name }))} />
+      <Input allowClear placeholder={type === 'vmware' ? 'ESXi Host IP...' : 'Node / host IP...'} style={{ width: 160 }} value={draft.host} onChange={typed('host')} onPressEnter={search} />
       <Button icon={<SearchOutlined />} onClick={search}>Search</Button>
       <Tooltip title="Reload"><Button icon={<ReloadOutlined />} onClick={load} /></Tooltip>
       <Button icon={<DownloadOutlined />} onClick={() => download(`/${type}/mac-table/csv`, `${type}-mac-lookup.csv`, clean(f))}>Export CSV</Button>

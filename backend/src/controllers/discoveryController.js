@@ -12,6 +12,7 @@ const { loadInventoryIndex, classify, redact, macKey } = require('../services/re
 const addFields = require('../services/addFieldsService');
 const { parentList } = require('../utils/dropdownParents');
 const { proxmoxHostLabel, proxmoxHostSql, nodeIpKey, sharedHosts, SHARED_HOSTS_SQL, proxmoxSingleHost } = require('../utils/hostIp');
+const { proxmoxOsSql } = require('../utils/proxmoxOs');
 const { rankedSql } = require('../utils/filledDedup');
 
 const MISSING = "(v.last_seen < COALESCE(s.last_discovery_at, now()) - interval '1 minute')";
@@ -29,9 +30,10 @@ const TYPES = {
     serversTable: 'proxmox_servers', vmsTable: 'proxmox_vms', snapTable: 'proxmox_snapshots', secrets: { password: 'password_encrypted', token_secret: 'token_secret_encrypted' },
     needs: (b) => ((b.username && b.password) || (b.token_id && b.token_secret) ? null : 'Enter the username and password, or an API token ID and secret'),
     serverCols: ['name', 'host', 'port', 'username', 'realm', 'token_id', 'verify_ssl', 'enabled'],
-    view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, v.os_type AS os,
+    view: `SELECT v.id, v.server_id, s.name AS server_name, v.vmid::text AS ref, v.name, v.status AS state, v.ip_address, v.ip_source, v.mac_addresses, ${proxmoxOsSql('v.os_type', 'v.guest_os')} AS os,
       v.cpu_count, v.memory_mb, ${proxmoxHostSql('v.remote', 'v.node')} AS host, NULL::text AS cluster, s.name AS datacenter, v.snapshot_count, v.last_seen, v.type AS extra,
-      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder, v.remote AS node_remote, v.node AS node_name, v.type AS vm_type, v.uptime_s AS uptime_s, v.pool AS pool, v.tags AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host
+      v.guest_hostname, v.disk_gb, (v.status = 'stopped') AS is_off, ${MISSING} AS is_missing, v.is_template, NULL::text AS folder, v.remote AS node_remote, v.node AS node_name, v.type AS vm_type, v.uptime_s AS uptime_s, v.pool AS pool, v.tags AS tags, NULL::int AS generation, v.first_seen, s.host AS server_host,
+      (NULLIF(btrim(v.guest_os), '') IS NOT NULL) AS os_exact
       FROM proxmox_vms v JOIN proxmox_servers s ON s.id = v.server_id`,
     offLabel: 'Stopped', svc: () => require('../services/proxmoxService'), sched: () => require('../services/proxmoxSchedulerService'),
   },
@@ -54,7 +56,7 @@ const CSV_EXTRA = {
   hyperv: [['guest_hostname', 'Hostname'], ['disk_gb', 'Disk (GB)'], ['generation', 'Generation'], ['uptime_s', 'Uptime (seconds)'], ['first_seen', 'Discovered']],
 };
 
-const guessOsType = (os = '') => (/windows/i.test(os) ? 'Windows' : /esxi/i.test(os) ? 'VMware ESXi' : /linux|ubuntu|debian|centos|rhel|red hat|suse|alma|rocky|l2[46]|other26|oracle/i.test(os) ? 'Linux' : null);
+const guessOsType = (os = '') => (/windows/i.test(os) ? 'Windows' : /esxi/i.test(os) ? 'VMware ESXi' : /linux|ubuntu|debian|centos|rhel|red hat|suse|alma|rocky|fedora|alpine|gentoo|devuan|nixos|l2[46]|other26|oracle/i.test(os) ? 'Linux' : null);
 
 module.exports = function buildDiscoveryController(typeKey) {
   const T = TYPES[typeKey];
@@ -217,10 +219,17 @@ module.exports = function buildDiscoveryController(typeKey) {
     if (q.server_id) { p.push(parseInt(q.server_id, 10)); w.push(`t.server_id = $${p.length}`); }
     if (q.match === 'matched') w.push(MATCHED); else if (q.match === 'unmatched') w.push(`NOT ${MATCHED}`);
     if (q.power === 'on') w.push('NOT t.is_off'); else if (q.power === 'off') w.push('t.is_off');
-    if (q.host) { p.push(`%${String(q.host).replace(/[%_\\]/g, '\\$&')}%`); w.push(`(t.host ILIKE $${p.length} OR t.source ILIKE $${p.length})`); }
+    if (q.host) {   // the host (ESXi host / node / Hyper-V host) or the address of the discovery server; Proxmox: also the address read from the node itself (proxmox_nodes), which the host column does not carry
+      p.push(`%${String(q.host).replace(/[%_\\]/g, '\\$&')}%`); const n = p.length;
+      const nodeIp = typeKey === 'proxmox' ? ` OR EXISTS (SELECT 1 FROM proxmox_nodes pn WHERE pn.server_id = t.server_id AND pn.node = t.node_name AND COALESCE(pn.remote, '') = COALESCE(t.node_remote, '') AND pn.ip_address ILIKE $${n})` : '';
+      w.push(`(t.host ILIKE $${n} OR t.source ILIKE $${n}${nodeIp})`);
+    }
     if (q.q) {
       p.push(`%${String(q.q).replace(/[%_\\]/g, '\\$&')}%`); const n = p.length; const key = macKey(q.q);
-      const hexMac = /[:-]/.test(q.q) && key.length >= 4 ? ` OR upper(regexp_replace(array_to_string(t.mac_addresses, ''), '[^0-9A-Fa-f]', '', 'g')) LIKE '%${key}%'` : '';   // key is hex digits only
+      // The MAC addresses are searched by their hex digits (so "bc2411", "BC-24-11" and "bc24.1123" find "BC:24:11:..") only when the text can be (a part of) a MAC address: hex digits and the separators : - . and nothing else.
+      // A name that merely holds some hex letters ("web-01" -> EB01) or an IP address is not one: it would list every VM whose MAC contains those digits.
+      const macish = /^[0-9a-f]+([.:-][0-9a-f]+)*$/i.test(String(q.q).trim()) && !/^\d+(\.\d+)+$/.test(String(q.q).trim()) && (/[.:-]/.test(q.q) ? key.length >= 4 : key.length === 12 || (key.length >= 6 && /[a-f]/i.test(q.q)));
+      const hexMac = macish ? ` OR upper(regexp_replace(array_to_string(t.mac_addresses, ''), '[^0-9A-Fa-f]', '', 'g')) LIKE '%${key}%'` : '';   // key is hex digits only
       w.push(`(t.name ILIKE $${n} OR t.guest_hostname ILIKE $${n} OR t.ip_address ILIKE $${n} OR t.os ILIKE $${n} OR t.host ILIKE $${n} OR array_to_string(t.mac_addresses, ',') ILIKE $${n}${hexMac}
         OR EXISTS (SELECT 1 FROM unnest(t.mac_addresses) m JOIN mac_mapping_entries e ON e.mac_key = upper(regexp_replace(m, '[^0-9A-Fa-f]', '', 'g')) WHERE e.ip ILIKE $${n}))`);
     }
@@ -322,7 +331,7 @@ module.exports = function buildDiscoveryController(typeKey) {
       const hi = hostInfo(v);
       return { id: v.id, name: v.name, guest_hostname: v.guest_hostname || null, state: v.state, is_off: v.is_off, in_inventory, inventory_page: seen && seen.asset ? seen.asset.source : null, inventory_by: seen ? seen.matched_by : null,
         inventory_name: seen && seen.asset ? seen.asset.name : null, inventory_ip: seen && seen.asset ? seen.asset.ip : null,
-        ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, host: v.host, host_ip: hi.ip, host_ip_from: hi.ip_from, host_ip_via: hi.ip_via,
+        ip_address: ip, ip_source: source, pending, mac_addresses: v.mac_addresses || [], os: v.os, os_exact: v.os_exact, host: v.host, host_ip: hi.ip, host_ip_from: hi.ip_from, host_ip_via: hi.ip_via,
         host_department: hi.department || null, host_location: hi.location || null, host_owner: hi.owner || null, host_record_page: hi.record_page || null, host_tried: hi.tried, host_note: hi.note, host_node: hi.node, disk_gb: v.disk_gb === null || v.disk_gb === undefined ? null : Number(v.disk_gb), cpu_count: v.cpu_count, memory_mb: v.memory_mb, cluster: v.cluster, datacenter: v.datacenter, server_name: v.server_name, folder: v.folder || null, ref: v.ref };
     });
     return { rows: out, total };
@@ -396,6 +405,8 @@ module.exports = function buildDiscoveryController(typeKey) {
     const v = rows[0]; if (!v) throw notFound('VM not found');
     const x = await vmExtras(v.id);
     const os_type = guessOsType(v.os) || null; const full = cleanOs(v.os);
+    // Proxmox, no guest agent answer: the OS Type setting of the guest names several systems ("Windows 11/2022/2025") or just a kernel ("Linux (2.6 - 6.x kernel)"): it does not say which version is installed, so none is filled in.
+    const guessedOnly = typeKey === 'proxmox' && v.os_exact === false && /\/|kernel/i.test(v.os || '');
     // OS version: the Dropdown Master value that the guest OS name contains (preferring the ones for this OS type), else the cleaned guest OS name.
     const vers = (await db.query("SELECT value, parent_value FROM dropdown_values WHERE category = 'os_version'")).rows;
     const low = full.toLowerCase();
@@ -403,7 +414,7 @@ module.exports = function buildDiscoveryController(typeKey) {
     const known = new Set((await db.query('SELECT DISTINCT value FROM dropdown_values')).rows.map((r) => r.value));
     const hit = pick(vers.filter((x) => { const ps = parentList(x.parent_value, known); return !ps.length || !os_type || ps.some((p) => p.toLowerCase() === os_type.toLowerCase()); })) || pick(vers);
     res.json({
-      name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: hit ? hit.value : full || null,
+      name: v.name, hostname: v.guest_hostname || v.name, ip_address: v.ip_address, ip_source: v.ip_source, mac_address: (v.mac_addresses || [])[0] || null, os_type, os_version: guessedOnly ? null : hit ? hit.value : full || null,
       server_status: v.is_off ? 'Inactive' : 'Active', host_name: v.host, host_ip: v.host_ip, host_ip_from: v.host_ip_from, host_ip_via: v.host_ip_via, cpu_count: v.cpu_count, memory_gb: v.memory_mb ? Math.round((v.memory_mb / 1024) * 10) / 10 : null, disk_gb: v.disk_gb,
       cluster: v.cluster, datacenter: v.datacenter, department: v.host_department, location: v.host_location, assigned_user: v.host_owner, host_record_page: v.host_record_page, host_tried: v.host_tried, host_note: v.host_note, host_node: v.host_node,
       power_state: powerLabel(v.state), vm_folder: v.folder, discovery_server: v.server_name, vm_id: v.ref,
